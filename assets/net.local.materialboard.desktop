@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=MaterialBoard
+Comment=Soundboard and voice effects with a virtual microphone
+Exec=@BIN@
+Icon=net.local.materialboard
+Terminal=false
+Categories=AudioVideo;Audio;
+StartupNotify=true

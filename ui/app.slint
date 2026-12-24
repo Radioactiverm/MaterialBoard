@@ -1,0 +1,888 @@
+export struct SoundItem {
+    id: int,
+    name: string,
+    detail: string,
+    hotkey: string,
+    wave: [float],
+    ready: bool,
+    playing: bool,
+    progress: float,
+}
+
+// Defaults are the Material 3 baseline dark scheme; Rust replaces them with yours.
+export global Theme {
+    in property <string> font: "Roboto";
+    in property <color> surface: #141218;
+    in property <color> container-low: #1d1b20;
+    in property <color> container: #211f26;
+    in property <color> container-high: #2b2930;
+    in property <color> container-highest: #36343b;
+    in property <color> on-surface: #e6e0e9;
+    in property <color> on-surface-variant: #cac4d0;
+    in property <color> outline: #938f99;
+    in property <color> outline-variant: #49454f;
+    in property <color> primary: #d0bcff;
+    in property <color> on-primary: #381e72;
+    in property <color> primary-container: #4f378b;
+    in property <color> on-primary-container: #eaddff;
+    in property <color> secondary-container: #4a4458;
+    in property <color> on-secondary-container: #e8def8;
+    in property <color> tertiary-container: #633b48;
+    in property <color> on-tertiary-container: #ffd8e4;
+    in property <color> error: #f2b8b5;
+    in property <color> error-container: #8c1d18;
+    in property <color> on-error-container: #f9dedc;
+    in property <color> inverse-surface: #e6e0e9;
+    in property <color> inverse-on-surface: #322f35;
+}
+
+global Motion {
+    out property <easing> spring: cubic-bezier(0.2, 0.0, 0.0, 1.0);
+}
+
+component Icon inherits Image {
+    in property <color> tint: Theme.on-surface-variant;
+    in property <length> size: 24px;
+    width: size;
+    height: size;
+    colorize: tint;
+}
+
+// Hover, press and keyboard focus feedback shared by everything clickable.
+component Pressable inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <string> label;
+    in property <color> ink: Theme.on-surface;
+    out property <bool> pressed: touch.pressed;
+    out property <bool> hovered: touch.has-hover;
+    callback clicked();
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
+
+    @children
+
+    Rectangle {
+        border-radius: root.border-radius;
+        background: root.ink;
+        opacity: !root.enabled ? 0 : touch.pressed ? 0.12 : touch.has-hover ? 0.08 : 0;
+        animate opacity { duration: 120ms; }
+    }
+    if focus.has-focus: Rectangle {
+        border-radius: root.border-radius;
+        border-width: 2px;
+        border-color: Theme.primary;
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component IconButton inherits Pressable {
+    in property <image> icon;
+    in property <color> tint: Theme.on-surface-variant;
+    width: 40px;
+    height: 40px;
+    border-radius: 20px;
+    ink: tint;
+    Icon { source: root.icon; tint: root.tint; size: 20px; }
+}
+
+component Button inherits Pressable {
+    in property <image> icon;
+    in property <color> fill: Theme.secondary-container;
+    in property <color> text-color: Theme.on-secondary-container;
+    in property <length> icon-size: 20px;
+    height: 40px;
+    min-width: layout.preferred-width;
+    border-radius: self.pressed ? 12px : self.height / 2;
+    background: fill;
+    ink: text-color;
+    animate border-radius { duration: 200ms; easing: Motion.spring; }
+    layout := HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 20px;
+        spacing: 8px;
+        alignment: center;
+        if root.icon.width > 0: VerticalLayout {
+            alignment: center;
+            Icon { source: root.icon; tint: root.text-color; size: root.icon-size; }
+        }
+        Text {
+            text: root.label;
+            color: root.text-color;
+            font-size: 14px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component Chip inherits Pressable {
+    in property <bool> selected;
+    height: 36px;
+    border-radius: selected ? 18px : 10px;
+    background: selected ? Theme.primary : Theme.container-high;
+    ink: selected ? Theme.on-primary : Theme.on-surface;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    animate border-radius { duration: 220ms; easing: Motion.spring; }
+    animate background { duration: 160ms; }
+    Text {
+        text: root.label;
+        color: root.ink;
+        font-size: 13px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component Slider inherits Rectangle {
+    in property <string> label;
+    in-out property <float> value;
+    in property <float> maximum: 1;
+    in property <bool> decibels;
+    property <float> step: decibels ? 1 : 0.05;
+    property <float> scale: decibels ? 1 : 100;
+    callback changed(float);
+
+    property <float> ratio: clamp(root.value / root.maximum, 0, 1);
+    property <length> handle-x: 6px + (root.width - 12px) * root.ratio;
+    height: 58px;
+
+    function set-value(v: float) {
+        root.value = clamp(decibels ? round(v) : v, 0, root.maximum);
+        root.changed(root.value);
+    }
+
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: round(root.value * root.scale);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: root.maximum * root.scale;
+    accessible-value-step: root.step * root.scale;
+    accessible-action-increment => { root.set-value(root.value + root.step); }
+    accessible-action-decrement => { root.set-value(root.value - root.step); }
+
+    Text { x: 0; y: 0; text: root.label; color: Theme.on-surface; font-size: 13px; font-weight: 500; }
+    Text {
+        x: root.width - self.width; y: 0;
+        text: root.decibels ? (root.value > 0 ? "+" : "") + root.value + " dB" : round(root.value * 100) + "%";
+        color: Theme.on-surface-variant;
+        font-size: 13px;
+    }
+    Rectangle {
+        x: 0; y: 34px; height: 14px;
+        width: max(0px, root.handle-x - 6px);
+        border-top-left-radius: 7px; border-bottom-left-radius: 7px;
+        border-top-right-radius: 2px; border-bottom-right-radius: 2px;
+        background: Theme.primary;
+    }
+    Rectangle {
+        x: root.handle-x + 6px; y: 34px; height: 14px;
+        width: max(0px, root.width - self.x);
+        border-top-left-radius: 2px; border-bottom-left-radius: 2px;
+        border-top-right-radius: 7px; border-bottom-right-radius: 7px;
+        background: Theme.secondary-container;
+    }
+    Rectangle {
+        width: touch.pressed || focus.has-focus ? 2px : 4px;
+        height: 30px;
+        x: root.handle-x - self.width / 2; y: 26px;
+        border-radius: 2px;
+        background: Theme.primary;
+        animate width { duration: 100ms; }
+    }
+    focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.RightArrow) { root.set-value(root.value + root.step); return accept; }
+            if (event.text == Key.LeftArrow) { root.set-value(root.value - root.step); return accept; }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        y: 22px;
+        height: 36px;
+        mouse-cursor: pointer;
+        function drag() { root.set-value((self.mouse-x - 6px) / (root.width - 12px) * root.maximum); }
+        pointer-event(e) => { if (e.kind == PointerEventKind.down) { self.drag(); } }
+        moved => { self.drag(); }
+    }
+}
+
+// One equaliser band: fills from the middle, up to boost and down to cut.
+component BandSlider inherits Rectangle {
+    in property <string> label;
+    in property <float> value;
+    in property <float> range: 12;
+    callback changed(float);
+
+    property <length> track-top: 22px;
+    property <length> track-height: root.height - 44px;
+    property <length> middle: track-top + track-height / 2;
+    property <length> handle-y: middle - (track-height / 2 - 4px) * clamp(root.value / root.range, -1, 1);
+
+    function set-value(v: float) {
+        root.changed(clamp(round(v), -root.range, root.range));
+    }
+
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    accessible-value-minimum: -root.range;
+    accessible-value-maximum: root.range;
+    accessible-value-step: 1;
+    accessible-action-increment => { root.set-value(root.value + 1); }
+    accessible-action-decrement => { root.set-value(root.value - 1); }
+
+    Text {
+        y: 0; width: 100%;
+        text: root.value > 0 ? "+" + root.value : root.value;
+        color: root.value == 0 ? Theme.on-surface-variant : Theme.primary;
+        font-size: 12px; font-weight: 600;
+        horizontal-alignment: center;
+    }
+    Rectangle {
+        y: root.track-top; width: 14px; height: root.track-height;
+        border-radius: 7px;
+        background: Theme.secondary-container;
+    }
+    Rectangle {
+        y: min(root.middle, root.handle-y); width: 14px;
+        height: abs((root.middle - root.handle-y) / 1px) * 1px;
+        border-radius: 2px;
+        background: Theme.primary;
+    }
+    Rectangle {
+        y: root.handle-y - self.height / 2; width: 30px;
+        height: touch.pressed || focus.has-focus ? 2px : 4px;
+        border-radius: 2px;
+        background: Theme.primary;
+        animate height { duration: 100ms; }
+    }
+    Text {
+        y: parent.height - self.height; width: 100%;
+        text: root.label;
+        color: Theme.on-surface;
+        font-size: 11px; font-weight: 500;
+        horizontal-alignment: center;
+    }
+    focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.UpArrow) { root.set-value(root.value + 1); return accept; }
+            if (event.text == Key.DownArrow) { root.set-value(root.value - 1); return accept; }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        y: root.track-top - 6px;
+        height: root.track-height + 12px;
+        mouse-cursor: pointer;
+        function drag() {
+            root.set-value((root.middle - self.y - self.mouse-y) / (root.track-height / 2 - 4px) * root.range);
+        }
+        pointer-event(e) => { if (e.kind == PointerEventKind.down) { self.drag(); } }
+        moved => { self.drag(); }
+    }
+}
+
+component Switch inherits Pressable {
+    in property <bool> checked;
+    in property <string> hint;
+    height: 48px;
+    border-radius: 12px;
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text { text: root.label; color: Theme.on-surface; font-size: 13px; font-weight: 500; overflow: elide; }
+            Text { text: root.hint; color: Theme.on-surface-variant; font-size: 12px; overflow: elide; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 48px; height: 28px; border-radius: 14px;
+                background: root.checked ? Theme.primary : Theme.container-highest;
+                border-width: root.checked ? 0px : 2px;
+                border-color: Theme.outline;
+                animate background { duration: 150ms; }
+                Rectangle {
+                    property <length> d: root.checked ? 20px : 14px;
+                    width: d; height: d; border-radius: d / 2;
+                    x: root.checked ? parent.width - self.width - 4px : 7px;
+                    background: root.checked ? Theme.on-primary : Theme.outline;
+                    animate x, d { duration: 200ms; easing: Motion.spring; }
+                }
+            }
+        }
+    }
+}
+
+component Tile inherits Pressable {
+    in property <SoundItem> item;
+    property <int> tone: mod(item.id, 3);
+    property <color> fill: tone == 0 ? Theme.primary-container : tone == 1 ? Theme.secondary-container : Theme.tertiary-container;
+    property <color> on-fill: tone == 0 ? Theme.on-primary-container : tone == 1 ? Theme.on-secondary-container : Theme.on-tertiary-container;
+    callback edit();
+    callback stop();
+
+    label: item.name;
+    enabled: item.ready;
+    ink: on-fill;
+    // Expressive shape: a tile rounds off while its sound plays.
+    border-radius: item.playing ? 40px : self.pressed ? 14px : 22px;
+    background: item.ready ? fill : Theme.container-high;
+    clip: true;
+    animate border-radius { duration: 320ms; easing: Motion.spring; }
+
+    Text {
+        x: 20px; y: 18px;
+        width: parent.width - 76px;
+        text: root.item.name;
+        color: root.item.ready ? root.on-fill : Theme.on-surface-variant;
+        font-size: 16px;
+        font-weight: 700;
+        overflow: elide;
+    }
+    HorizontalLayout {
+        x: 20px; y: 46px;
+        width: parent.width - 40px;
+        height: 36px;
+        spacing: 2px;
+        for bar[i] in root.item.wave: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Rectangle {
+                height: max(3px, 34px * bar);
+                border-radius: 1.5px;
+                background: root.on-fill;
+                opacity: !root.item.playing || i < root.item.progress * root.item.wave.length ? 0.9 : 0.35;
+            }
+        }
+    }
+    Text {
+        x: 20px; y: parent.height - self.height - 14px;
+        width: parent.width - 40px;
+        text: root.item.hotkey == "" ? root.item.detail : root.item.detail + "  ·  " + root.item.hotkey;
+        color: root.item.ready ? root.on-fill : Theme.on-surface-variant;
+        opacity: 0.85;
+        font-size: 12px;
+        font-weight: 500;
+        overflow: elide;
+    }
+}
+
+component SectionTitle inherits Text {
+    color: Theme.primary;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+export component AppWindow inherits Window {
+    title: "MaterialBoard";
+    icon: @image-url("../assets/net.local.materialboard.svg");
+    preferred-width: 1080px;
+    preferred-height: 760px;
+    min-width: 760px;
+    min-height: 520px;
+    background: Theme.surface;
+    default-font-family: Theme.font;
+
+    in property <[SoundItem]> sounds;
+    in property <int> total;
+    in property <[string]> mics;
+    in property <int> mic-index: -1;
+    in property <[string]> effects;
+    in property <int> effect;
+    in property <bool> muted;
+    in property <bool> hear-self;
+    in property <bool> autostart;
+    in property <bool> in-use;
+    in property <bool> failed;
+    in property <bool> hotkeys-on;
+    in property <float> level;
+    in property <bool> default-mic;
+    in-out property <float> boost;
+    in property <float> boost-max: 30;
+    in property <int> measuring;
+    in property <[string]> eq-bands;
+    in property <[float]> eq;
+    in property <float> eq-range: 12;
+    in property <[string]> eq-presets;
+    in property <int> eq-preset;
+    in property <float> voice-gain;
+    in property <float> others-gain;
+    in property <float> monitor-gain;
+    in property <string> notice;
+    in-out property <string> query <=> search.text;
+
+    callback play(int);
+    callback stop(int);
+    callback stop-all();
+    callback add();
+    callback hotkeys();
+    callback search-changed();
+    callback pick-mic(int);
+    callback pick-effect(int);
+    callback set-eq(int, float);
+    callback pick-eq-preset(int);
+    callback find-boost();
+    callback toggle-default-mic();
+    callback toggle-mute();
+    callback toggle-hear-self();
+    callback toggle-autostart();
+    callback set-gain(int, float);
+    callback save();
+    callback begin-edit(int) -> { name: string, gain: float };
+    callback finish-edit(int, string, float);
+    callback remove(int);
+
+    property <int> editing: -1;
+    property <float> editing-gain;
+    property <bool> confirm-remove;
+
+    function open-editor(id: int) {
+        name-input.text = root.begin-edit(id).name;
+        root.editing-gain = root.begin-edit(id).gain;
+        root.confirm-remove = false;
+        root.editing = id;
+        name-input.focus();
+        name-input.select-all();
+    }
+    function close-editor() {
+        root.finish-edit(root.editing, name-input.text, root.editing-gain);
+        root.editing = -1;
+    }
+
+    HorizontalLayout {
+        padding: 16px;
+        spacing: 16px;
+
+        // ---- sounds ----
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 16px;
+            HorizontalLayout {
+                spacing: 8px;
+                height: 52px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 26px;
+                    background: Theme.container-high;
+                    Icon { x: 18px; source: @image-url("icons/search.svg"); size: 22px; }
+                    Text {
+                        x: 52px;
+                        visible: search.text == "";
+                        text: "Search sounds";
+                        color: Theme.on-surface-variant;
+                        font-size: 15px;
+                    }
+                    search := TextInput {
+                        x: 52px;
+                        width: parent.width - 72px;
+                        color: Theme.on-surface;
+                        selection-background-color: Theme.primary;
+                        selection-foreground-color: Theme.on-primary;
+                        font-size: 15px;
+                        vertical-alignment: center;
+                        single-line: true;
+                        accessible-label: "Search sounds";
+                        edited => { root.search-changed(); }
+                    }
+                }
+                Button {
+                    height: 52px;
+                    label: root.hotkeys-on ? "Hotkeys" : "Set hotkeys";
+                    icon: @image-url("icons/keyboard.svg");
+                    clicked => { root.hotkeys(); }
+                }
+                Button {
+                    height: 52px;
+                    label: "Stop all";
+                    icon: @image-url("icons/stop.svg");
+                    fill: Theme.error-container;
+                    text-color: Theme.on-error-container;
+                    clicked => { root.stop-all(); }
+                }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                clip: true;
+                border-radius: 22px;
+
+                flick := Flickable {
+                    property <length> gap: 12px;
+                    property <int> columns: max(1, floor((self.width + gap) / (208px + gap)));
+                    property <length> tile-width: (self.width - gap * (columns - 1)) / columns;
+                    content-width: self.width;
+                    content-height: ceil(root.sounds.length / columns) * (120px + gap) + 80px;
+
+                    for item[i] in root.sounds: tile := Tile {
+                        x: mod(i, flick.columns) * (flick.tile-width + flick.gap);
+                        y: floor(i / flick.columns) * (120px + flick.gap);
+                        width: flick.tile-width;
+                        height: 120px;
+                        item: item;
+                        clicked => { root.play(item.id); }
+                    }
+                    for item[i] in root.sounds: IconButton {
+                        x: mod(i, flick.columns) * (flick.tile-width + flick.gap) + flick.tile-width - 50px;
+                        y: floor(i / flick.columns) * (120px + flick.gap) + 8px;
+                        property <int> tone: mod(item.id, 3);
+                        tint: !item.ready ? Theme.on-surface-variant : tone == 0 ? Theme.on-primary-container : tone == 1 ? Theme.on-secondary-container : Theme.on-tertiary-container;
+                        icon: item.playing ? @image-url("icons/stop.svg") : @image-url("icons/edit.svg");
+                        label: (item.playing ? "Stop " : "Edit ") + item.name;
+                        clicked => {
+                            if (item.playing) { root.stop(item.id); } else { root.open-editor(item.id); }
+                        }
+                    }
+                }
+                if flick.content-height > flick.height + 80px: Rectangle {
+                    x: parent.width - 4px;
+                    width: 4px;
+                    border-radius: 2px;
+                    background: Theme.outline;
+                    height: max(32px, flick.height * (flick.height / flick.content-height));
+                    y: (flick.height - self.height) * (-flick.content-y / (flick.content-height - flick.height));
+                }
+                if root.sounds.length == 0: VerticalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    if root.total == 0: Image {
+                        source: root.icon;
+                        height: 112px;
+                        image-fit: contain;
+                    }
+                    Text {
+                        text: root.total == 0 ? "Your board is empty" : "No sound matches your search";
+                        color: Theme.on-surface;
+                        font-size: 24px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: root.total == 0 ? "Add audio or video files and play them into any app that uses a mic." : "Try part of the name instead.";
+                        color: Theme.on-surface-variant;
+                        font-size: 14px;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+                Button {
+                    x: parent.width - self.width - 16px;
+                    y: parent.height - self.height - 16px;
+                    width: self.min-width;
+                    height: 56px;
+                    label: "Add sounds";
+                    icon: @image-url("icons/add.svg");
+                    icon-size: 24px;
+                    border-radius: self.pressed ? 28px : 18px;
+                    fill: Theme.primary;
+                    text-color: Theme.on-primary;
+                    drop-shadow-blur: 12px;
+                    drop-shadow-offset-y: 3px;
+                    drop-shadow-color: #00000060;
+                    clicked => { root.add(); }
+                }
+            }
+        }
+
+        // ---- voice and mixer ----
+        Rectangle {
+            width: 312px;
+            border-radius: 28px;
+            background: Theme.container-low;
+            clip: true;
+            panel := Flickable {
+                // Dragging moves sliders here; the wheel still scrolls.
+                mouse-drag-pan-enabled: false;
+                content-width: self.width;
+                content-height: max(self.height, side.preferred-height);
+                side := VerticalLayout {
+                    width: panel.width;
+                    padding: 20px;
+                    spacing: 14px;
+                    alignment: start;
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: "MaterialBoard Mic"; color: Theme.on-surface; font-size: 18px; font-weight: 700; }
+                            Text {
+                                text: root.failed ? "Audio engine stopped" : root.in-use ? "An app is listening" : "Ready, nobody is listening";
+                                color: root.failed ? Theme.error : root.in-use ? Theme.primary : Theme.on-surface-variant;
+                                font-size: 13px;
+                            }
+                        }
+                        Pressable {
+                            width: 56px; height: 56px;
+                            border-radius: root.muted ? 16px : 28px;
+                            background: root.muted ? Theme.error-container : Theme.primary-container;
+                            ink: root.muted ? Theme.on-error-container : Theme.on-primary-container;
+                            label: root.muted ? "Unmute my voice" : "Mute my voice";
+                            animate border-radius { duration: 250ms; easing: Motion.spring; }
+                            clicked => { root.toggle-mute(); }
+                            Icon {
+                                source: root.muted ? @image-url("icons/mic_off.svg") : @image-url("icons/mic.svg");
+                                tint: root.muted ? Theme.on-error-container : Theme.on-primary-container;
+                            }
+                        }
+                    }
+                    Rectangle {
+                        height: 8px;
+                        border-radius: 4px;
+                        background: Theme.container-highest;
+                        clip: true;
+                        accessible-role: progress-indicator;
+                        accessible-label: "Voice level";
+                        accessible-value: round(root.level * 100);
+                        Rectangle {
+                            x: 0;
+                            width: parent.width * clamp(root.level, 0, 1);
+                            border-radius: 4px;
+                            background: root.level > 0.9 ? Theme.error : Theme.primary;
+                            animate width { duration: 60ms; }
+                        }
+                    }
+                    mic-box := Pressable {
+                        height: 48px;
+                        border-radius: 12px;
+                        border-width: 1px;
+                        border-color: Theme.outline-variant;
+                        label: "Microphone: " + (root.mic-index >= 0 ? root.mics[root.mic-index] : "none");
+                        clicked => { mic-menu.show(); }
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 12px;
+                            spacing: 8px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.mic-index >= 0 ? root.mics[root.mic-index] : "Choose a microphone";
+                                color: Theme.on-surface;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            VerticalLayout { alignment: center; Icon { source: @image-url("icons/expand_more.svg"); size: 20px; } }
+                        }
+                        mic-menu := PopupWindow {
+                            y: parent.height + 4px;
+                            width: mic-box.width;
+                            Rectangle {
+                                border-radius: 16px;
+                                background: Theme.container-high;
+                                VerticalLayout {
+                                    padding: 6px;
+                                    for mic[i] in root.mics: Pressable {
+                                        height: 44px;
+                                        border-radius: 12px;
+                                        label: mic;
+                                        background: i == root.mic-index ? Theme.secondary-container : transparent;
+                                        clicked => { root.pick-mic(i); mic-menu.close(); }
+                                        Text {
+                                            x: 12px;
+                                            width: parent.width - 24px;
+                                            text: mic;
+                                            color: i == root.mic-index ? Theme.on-secondary-container : Theme.on-surface;
+                                            font-size: 13px;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Slider {
+                        label: "Boost";
+                        decibels: true;
+                        maximum: root.boost-max;
+                        value <=> root.boost;
+                        changed(v) => { root.set-gain(3, v); }
+                    }
+                    Button {
+                        label: root.measuring > 0 ? "Talk normally…  " + root.measuring : "Find the right boost";
+                        icon: @image-url("icons/mic.svg");
+                        fill: root.measuring > 0 ? Theme.primary : Theme.secondary-container;
+                        text-color: root.measuring > 0 ? Theme.on-primary : Theme.on-secondary-container;
+                        clicked => { root.find-boost(); }
+                    }
+                    Switch {
+                        label: "Use as my default mic";
+                        hint: "Clips and calls get this voice too";
+                        checked: root.default-mic;
+                        clicked => { root.toggle-default-mic(); }
+                    }
+
+                    SectionTitle { text: "Equaliser"; }
+                    presets := Rectangle {
+                        property <length> cell: (self.width - 24px) / 4;
+                        height: 36px;
+                        for name[i] in root.eq-presets: Chip {
+                            x: i * (presets.cell + 8px);
+                            width: presets.cell;
+                            label: name;
+                            selected: i == root.eq-preset;
+                            clicked => { root.pick-eq-preset(i); }
+                        }
+                    }
+                    bands := Rectangle {
+                        height: 160px;
+                        for name[i] in root.eq-bands: BandSlider {
+                            x: i * self.width;
+                            width: bands.width / 5;
+                            height: bands.height;
+                            label: name;
+                            range: root.eq-range;
+                            value: root.eq[i];
+                            changed(v) => { root.set-eq(i, v); }
+                        }
+                    }
+
+                    SectionTitle { text: "Voice effect"; }
+                    chips := Rectangle {
+                        property <length> cell: (self.width - 16px) / 3;
+                        height: ceil(root.effects.length / 3) * 44px - 8px;
+                        for name[i] in root.effects: Chip {
+                            x: mod(i, 3) * (chips.cell + 8px);
+                            y: floor(i / 3) * 44px;
+                            width: chips.cell;
+                            label: name;
+                            selected: i == root.effect;
+                            clicked => { root.pick-effect(i); }
+                        }
+                    }
+                    Switch {
+                        label: "Hear my own voice";
+                        hint: "Test an effect in your headphones";
+                        checked: root.hear-self;
+                        clicked => { root.toggle-hear-self(); }
+                    }
+
+                    SectionTitle { text: "Volume"; }
+                    Slider { label: "My voice"; value: root.voice-gain; changed(v) => { root.set-gain(0, v); } }
+                    Slider { label: "Sounds, for others"; maximum: 1.5; value: root.others-gain; changed(v) => { root.set-gain(1, v); } }
+                    Slider { label: "Sounds, in my headphones"; maximum: 1.5; value: root.monitor-gain; changed(v) => { root.set-gain(2, v); } }
+
+                    Switch {
+                        label: "Start at login";
+                        hint: "Keeps the mic available everywhere";
+                        checked: root.autostart;
+                        clicked => { root.toggle-autostart(); }
+                    }
+                }
+            }
+            if panel.content-height > panel.height: Rectangle {
+                x: parent.width - 8px;
+                width: 4px;
+                border-radius: 2px;
+                background: Theme.outline;
+                property <length> room: parent.height - 56px;
+                height: room * (panel.height / panel.content-height);
+                y: 28px + (room - self.height) * (-panel.content-y / (panel.content-height - panel.height));
+            }
+        }
+    }
+
+    // ---- edit dialog ----
+    Rectangle {
+        visible: root.editing >= 0;
+        background: #00000099;
+        TouchArea { clicked => { root.close-editor(); } }
+        Rectangle {
+            width: 380px;
+            height: dialog.preferred-height;
+            border-radius: 28px;
+            background: Theme.container-high;
+            TouchArea { }
+            dialog := VerticalLayout {
+                padding: 24px;
+                spacing: 18px;
+                Text { text: "Edit sound"; color: Theme.on-surface; font-size: 22px; font-weight: 700; }
+                Rectangle {
+                    height: 56px;
+                    border-radius: 12px;
+                    border-width: name-input.has-focus ? 2px : 1px;
+                    border-color: name-input.has-focus ? Theme.primary : Theme.outline;
+                    name-input := TextInput {
+                        x: 16px;
+                        width: parent.width - 32px;
+                        color: Theme.on-surface;
+                        selection-background-color: Theme.primary;
+                        selection-foreground-color: Theme.on-primary;
+                        font-size: 15px;
+                        vertical-alignment: center;
+                        single-line: true;
+                        accessible-label: "Name";
+                        accepted => { root.close-editor(); }
+                    }
+                }
+                Slider { label: "Volume of this sound"; maximum: 2; value <=> root.editing-gain; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button {
+                        label: root.confirm-remove ? "Really remove?" : "Remove";
+                        fill: root.confirm-remove ? Theme.error-container : transparent;
+                        text-color: root.confirm-remove ? Theme.on-error-container : Theme.error;
+                        clicked => {
+                            if (root.confirm-remove) {
+                                root.remove(root.editing);
+                                root.editing = -1;
+                            } else {
+                                root.confirm-remove = true;
+                            }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button {
+                        label: "Done";
+                        icon: @image-url("icons/check.svg");
+                        fill: Theme.primary;
+                        text-color: Theme.on-primary;
+                        clicked => { root.close-editor(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- snackbar ----
+    Rectangle {
+        x: 32px;
+        y: root.notice == "" ? root.height + 10px : root.height - self.height - 32px;
+        width: min(root.width - 380px, 520px);
+        height: snack.preferred-height;
+        border-radius: 12px;
+        background: Theme.inverse-surface;
+        animate y { duration: 260ms; easing: Motion.spring; }
+        snack := VerticalLayout {
+            padding: 16px;
+            Text { text: root.notice; color: Theme.inverse-on-surface; font-size: 14px; wrap: word-wrap; }
+        }
+    }
+}
