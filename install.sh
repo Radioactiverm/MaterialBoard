@@ -1,5 +1,6 @@
 #!/bin/bash
-# Builds MaterialBoard and installs it for the current user, without root.
+# Installs MaterialBoard for the current user, without root. Builds it first, unless the
+# finished program is next to this script, as it is in the release download.
 #
 #   ./install.sh               install into ~/.local
 #   ./install.sh --uninstall   remove it again; your sounds and settings stay
@@ -37,18 +38,22 @@ case ${1:-} in
     exit
     ;;
 *)
-    sed -n '2,7s/^# \?//p' "$0"
+    sed -n '2,8s/^# \?//p' "$0"
     exit 1
     ;;
 esac
 
-if ! command -v cargo >/dev/null; then
-    echo "Rust is needed to build MaterialBoard: https://rustup.rs" >&2
-    exit 1
+program=./materialboard
+if [ ! -x "$program" ]; then
+    if ! command -v cargo >/dev/null; then
+        echo "Rust is needed to build MaterialBoard: https://rustup.rs" >&2
+        exit 1
+    fi
+    cargo build --release --locked
+    program=${CARGO_TARGET_DIR:-target}/release/materialboard
 fi
-cargo build --release --locked
 
-install -Dm755 target/release/materialboard "${files[0]}"
+install -Dm755 "$program" "${files[0]}"
 install -Dm644 "assets/$id.svg" "${files[1]}"
 install -Dm644 "assets/$id.desktop" "${files[2]}"
 sed -i "s|@BIN@|$bin|" "${files[2]}"

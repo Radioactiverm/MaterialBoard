@@ -29,6 +29,10 @@ The same checks run on Ubuntu, Fedora and Arch for every pull request. The tests
 - **Never wait on the audio thread.** The callbacks in `src/engine.rs` must not allocate, lock, or touch files. Settings reach them through atomics, commands through a lock-free queue, and finished clips are freed elsewhere.
 - **Keep the interface in Slint and the state in Rust.** Colours come from `ui/theme.slint`, never as fixed values, so light, dark and every accent colour keep working.
 
+## Making a release
+
+Raise the version in `Cargo.toml`, add it to `CHANGELOG.md` and the metainfo file, commit, then run `packaging/release.sh` on Arch. It tests the app and puts the packages for every distribution into `dist/`.
+
 ## Licence
 
 By contributing you agree that your work is released under the GPL, version 3 or later, like the rest of MaterialBoard.

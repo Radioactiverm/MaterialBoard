@@ -2,7 +2,7 @@
 
 ## 1.0.0 (2026-12-25)
 
-First public version.
+First public version, built in Rust.
 
 - Virtual microphone that carries your voice and your sounds, made with PipeWire
 - Boost with automatic measuring, 5-band equaliser, voice effects, limiter

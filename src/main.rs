@@ -794,7 +794,7 @@ fn serve(listener: UnixListener) {
 }
 
 const HELP: &str = "\
-MaterialBoard: a soundboard and voice effects with its own virtual microphone
+MaterialBoard, built in Rust: a soundboard and voice changer with its own virtual microphone
 
 usage: materialboard [COMMAND]
 

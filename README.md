@@ -2,10 +2,12 @@
 
 <img src="assets/io.github.radioactiverm.MaterialBoard.svg" width="112" alt="">
 
-# MaterialBoard
+# MaterialBoard, built in Rust
 
-A soundboard and voice changer for Linux, with its own virtual microphone.
+A fast soundboard and voice changer for Linux, with its own virtual microphone.
 
+[![Built in Rust](https://img.shields.io/badge/built_in-Rust-b7410e?logo=rust)](https://www.rust-lang.org)
+[![Release](https://img.shields.io/github/v/release/Radioactiverm/MaterialBoard?color=6750a4)](https://github.com/Radioactiverm/MaterialBoard/releases/latest)
 [![Licence: GPL-3.0-or-later](https://img.shields.io/badge/licence-GPL--3.0--or--later-6750a4)](LICENSE)
 
 <img src="docs/screenshots/board.png" alt="The board with sounds, and the microphone controls on the right">
@@ -13,6 +15,10 @@ A soundboard and voice changer for Linux, with its own virtual microphone.
 </div>
 
 MaterialBoard adds a microphone called **MaterialBoard Mic** to your computer. It carries your voice and your sounds, so it works in Discord, games, OBS, browsers and anything else that can pick a microphone.
+
+## Built in Rust
+
+The whole app is [Rust](https://www.rust-lang.org), from the window to the audio engine. There is no browser inside and no Electron: one program of about 35 MB that starts right away and keeps your voice flowing while everything else is busy. The audio thread never waits for memory, locks or files.
 
 ## What it does
 
@@ -35,13 +41,19 @@ MaterialBoard adds a microphone called **MaterialBoard Mic** to your computer. I
 
 You need a Linux desktop with **PipeWire** (the default on current versions of most distributions), plus `ffmpeg` and `pactl`. If either is missing, the app shows the command that installs it.
 
-### Arch Linux
+Download the file for your distribution from the [latest release](https://github.com/Radioactiverm/MaterialBoard/releases/latest), then run the command in the folder you saved it to. All of them are for 64-bit Intel and AMD processors.
 
-```bash
-git clone https://github.com/Radioactiverm/MaterialBoard.git
-cd MaterialBoard/packaging/arch
-makepkg -si
-```
+| Distribution | File | Install |
+| --- | --- | --- |
+| Debian 12, Ubuntu 24.04, Mint 22 or newer, Pop!_OS | `.deb` | `sudo apt install ./materialboard_*.deb` |
+| Fedora 40 or newer | `.rpm` | `sudo dnf install ./materialboard-*.rpm` |
+| openSUSE Tumbleweed, Leap 16 | `.rpm` | `sudo zypper install --allow-unsigned-rpm ./materialboard-*.rpm` |
+| Arch, CachyOS, Manjaro, EndeavourOS | `.pkg.tar.zst` | `sudo pacman -U materialboard-*.pkg.tar.zst` |
+| Any other with glibc 2.34 or newer | `.tar.gz` | unpack it and run `./install.sh` |
+
+The packages are not signed. If `dnf` refuses for that reason, add `--no-gpgchecks`; `SHA256SUMS` in the release lets you check the download.
+
+On Arch you can also build the newest code with `makepkg -si` in `packaging/arch`. Alpine and other musl systems, ARM computers and NixOS need to [build it](#build-it-yourself).
 
 ### Build it yourself
 

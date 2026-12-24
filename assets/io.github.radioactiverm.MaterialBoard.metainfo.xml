@@ -2,14 +2,14 @@
 <component type="desktop-application">
   <id>io.github.radioactiverm.MaterialBoard</id>
   <name>MaterialBoard</name>
-  <summary>Soundboard and voice effects with a virtual microphone</summary>
+  <summary>Soundboard and voice changer built in Rust</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
   <developer id="io.github.radioactiverm">
     <name>Radioactiverm</name>
   </developer>
   <description>
-    <p>MaterialBoard adds a microphone to your computer that carries your voice and your sounds. Pick it in any call, game, recorder or browser.</p>
+    <p>MaterialBoard adds a microphone to your computer that carries your voice and your sounds. Pick it in any call, game, recorder or browser. The whole app is built in Rust.</p>
     <ul>
       <li>Play sounds with a click, a hotkey or a command</li>
       <li>Boost a quiet microphone, shape it with an equaliser or change your voice</li>

@@ -2,7 +2,7 @@
 name = "materialboard"
 version = "1.0.0"
 edition = "2024"
-description = "A soundboard and voice changer for Linux with its own virtual microphone"
+description = "MaterialBoard, built in Rust: a soundboard and voice changer for Linux with its own virtual microphone"
 license = "GPL-3.0-or-later"
 rust-version = "1.95"
 repository = "https://github.com/Radioactiverm/MaterialBoard"
@@ -31,3 +31,30 @@ slint-build = "1.19.1"
 
 [profile.release]
 strip = true
+
+[package.metadata.generate-rpm]
+summary = "Soundboard and voice changer built in Rust"
+# Paths instead of package names, so that one file suits Fedora and openSUSE.
+auto-req = "no"
+assets = [
+    { source = "dist/tree/usr/bin/materialboard", dest = "/usr/bin/", mode = "755" },
+    { source = "dist/tree/usr/share/applications/*", dest = "/usr/share/applications/", mode = "644" },
+    { source = "dist/tree/usr/share/icons/hicolor/scalable/apps/*", dest = "/usr/share/icons/hicolor/scalable/apps/", mode = "644" },
+    { source = "dist/tree/usr/share/metainfo/*", dest = "/usr/share/metainfo/", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/materialboard/", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+"/usr/bin/ffmpeg" = "*"
+"/usr/bin/pactl" = "*"
+"libpipewire-0.3.so.0()(64bit)" = "*"
+"libfontconfig.so.1()(64bit)" = "*"
+"libgcc_s.so.1()(64bit)" = "*"
+"libc.so.6(GLIBC_2.34)(64bit)" = "*"
+"libwayland-client.so.0()(64bit)" = "*"
+"libwayland-egl.so.1()(64bit)" = "*"
+"libxkbcommon.so.0()(64bit)" = "*"
+"libEGL.so.1()(64bit)" = "*"
+
+[package.metadata.generate-rpm.recommends]
+xdg-desktop-portal = "*"
