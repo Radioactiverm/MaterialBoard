@@ -1,0 +1,515 @@
+// The Material 3 controls the app is built from.
+
+import { Theme, Motion } from "theme.slint";
+
+export component Icon inherits Image {
+    in property <color> tint: Theme.on-surface-variant;
+    in property <length> size: 24px;
+    width: size;
+    height: size;
+    colorize: tint;
+}
+
+// Hover, press and keyboard focus feedback shared by everything clickable.
+export component Pressable inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <string> label;
+    in property <color> ink: Theme.on-surface;
+    out property <bool> pressed: touch.pressed;
+    out property <bool> hovered: touch.has-hover;
+    callback clicked();
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
+
+    @children
+
+    Rectangle {
+        border-radius: root.border-radius;
+        background: root.ink;
+        opacity: !root.enabled ? 0 : touch.pressed ? 0.12 : touch.has-hover ? 0.08 : 0;
+        animate opacity { duration: 120ms; }
+    }
+    if focus.has-focus: Rectangle {
+        border-radius: root.border-radius;
+        border-width: 2px;
+        border-color: Theme.primary;
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component IconButton inherits Pressable {
+    in property <image> icon;
+    in property <color> tint: Theme.on-surface-variant;
+    width: 40px;
+    height: 40px;
+    border-radius: 20px;
+    ink: tint;
+    Icon { source: root.icon; tint: root.tint; size: 20px; }
+}
+
+export component Button inherits Pressable {
+    in property <image> icon;
+    in property <color> fill: Theme.secondary-container;
+    in property <color> text-color: Theme.on-secondary-container;
+    in property <length> icon-size: 20px;
+    /// Shows only the icon. The label stays for screen readers.
+    in property <bool> compact;
+    height: 40px;
+    min-width: layout.preferred-width;
+    border-radius: self.pressed ? 12px : self.height / 2;
+    background: fill;
+    ink: text-color;
+    animate border-radius { duration: 200ms; easing: Motion.spring; }
+    layout := HorizontalLayout {
+        padding-left: 16px;
+        padding-right: root.compact ? 16px : 20px;
+        spacing: 8px;
+        alignment: center;
+        if root.icon.width > 0: VerticalLayout {
+            alignment: center;
+            Icon { source: root.icon; tint: root.text-color; size: root.icon-size; }
+        }
+        if !root.compact: Text {
+            text: root.label;
+            color: root.text-color;
+            font-size: 14px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component Chip inherits Pressable {
+    in property <bool> selected;
+    in property <color> rest: Theme.container-high;
+    height: 36px;
+    border-radius: selected ? 18px : 10px;
+    background: selected ? Theme.primary : root.rest;
+    ink: selected ? Theme.on-primary : Theme.on-surface;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    animate border-radius { duration: 220ms; easing: Motion.spring; }
+    animate background { duration: 160ms; }
+    Text {
+        text: root.label;
+        color: root.ink;
+        font-size: 13px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component Slider inherits Rectangle {
+    in property <string> label;
+    in-out property <float> value;
+    in property <float> maximum: 1;
+    in property <bool> decibels;
+    property <float> step: decibels ? 1 : 0.05;
+    property <float> scale: decibels ? 1 : 100;
+    callback changed(float);
+
+    property <float> ratio: clamp(root.value / root.maximum, 0, 1);
+    property <length> handle-x: 6px + (root.width - 12px) * root.ratio;
+    height: 58px;
+
+    function set-value(v: float) {
+        root.value = clamp(decibels ? round(v) : v, 0, root.maximum);
+        root.changed(root.value);
+    }
+
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: round(root.value * root.scale);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: root.maximum * root.scale;
+    accessible-value-step: root.step * root.scale;
+    accessible-action-increment => { root.set-value(root.value + root.step); }
+    accessible-action-decrement => { root.set-value(root.value - root.step); }
+
+    Text { x: 0; y: 0; text: root.label; color: Theme.on-surface; font-size: 13px; font-weight: 500; }
+    Text {
+        x: root.width - self.width; y: 0;
+        text: root.decibels ? (root.value > 0 ? "+" : "") + root.value + " dB" : round(root.value * 100) + "%";
+        color: Theme.on-surface-variant;
+        font-size: 13px;
+    }
+    Rectangle {
+        x: 0; y: 34px; height: 14px;
+        width: max(0px, root.handle-x - 6px);
+        border-top-left-radius: 7px; border-bottom-left-radius: 7px;
+        border-top-right-radius: 2px; border-bottom-right-radius: 2px;
+        background: Theme.primary;
+    }
+    Rectangle {
+        x: root.handle-x + 6px; y: 34px; height: 14px;
+        width: max(0px, root.width - self.x);
+        border-top-left-radius: 2px; border-bottom-left-radius: 2px;
+        border-top-right-radius: 7px; border-bottom-right-radius: 7px;
+        background: Theme.secondary-container;
+    }
+    Rectangle {
+        width: touch.pressed || focus.has-focus ? 2px : 4px;
+        height: 30px;
+        x: root.handle-x - self.width / 2; y: 26px;
+        border-radius: 2px;
+        background: Theme.primary;
+        animate width { duration: 100ms; }
+    }
+    focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.RightArrow) { root.set-value(root.value + root.step); return accept; }
+            if (event.text == Key.LeftArrow) { root.set-value(root.value - root.step); return accept; }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        y: 22px;
+        height: 36px;
+        mouse-cursor: pointer;
+        function drag() { root.set-value((self.mouse-x - 6px) / (root.width - 12px) * root.maximum); }
+        pointer-event(e) => { if (e.kind == PointerEventKind.down) { self.drag(); } }
+        moved => { self.drag(); }
+    }
+}
+
+// One equaliser band: fills from the middle, up to boost and down to cut.
+export component BandSlider inherits Rectangle {
+    in property <string> label;
+    in property <float> value;
+    in property <float> range: 12;
+    callback changed(float);
+
+    property <length> track-top: 22px;
+    property <length> track-height: root.height - 44px;
+    property <length> middle: track-top + track-height / 2;
+    property <length> handle-y: middle - (track-height / 2 - 4px) * clamp(root.value / root.range, -1, 1);
+
+    function set-value(v: float) {
+        root.changed(clamp(round(v), -root.range, root.range));
+    }
+
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    accessible-value-minimum: -root.range;
+    accessible-value-maximum: root.range;
+    accessible-value-step: 1;
+    accessible-action-increment => { root.set-value(root.value + 1); }
+    accessible-action-decrement => { root.set-value(root.value - 1); }
+
+    Text {
+        y: 0; width: 100%;
+        text: root.value > 0 ? "+" + root.value : root.value;
+        color: root.value == 0 ? Theme.on-surface-variant : Theme.primary;
+        font-size: 12px; font-weight: 600;
+        horizontal-alignment: center;
+    }
+    Rectangle {
+        y: root.track-top; width: 14px; height: root.track-height;
+        border-radius: 7px;
+        background: Theme.secondary-container;
+    }
+    Rectangle {
+        y: min(root.middle, root.handle-y); width: 14px;
+        height: abs((root.middle - root.handle-y) / 1px) * 1px;
+        border-radius: 2px;
+        background: Theme.primary;
+    }
+    Rectangle {
+        y: root.handle-y - self.height / 2; width: 30px;
+        height: touch.pressed || focus.has-focus ? 2px : 4px;
+        border-radius: 2px;
+        background: Theme.primary;
+        animate height { duration: 100ms; }
+    }
+    Text {
+        y: parent.height - self.height; width: 100%;
+        text: root.label;
+        color: Theme.on-surface;
+        font-size: 11px; font-weight: 500;
+        horizontal-alignment: center;
+    }
+    focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.UpArrow) { root.set-value(root.value + 1); return accept; }
+            if (event.text == Key.DownArrow) { root.set-value(root.value - 1); return accept; }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        y: root.track-top - 6px;
+        height: root.track-height + 12px;
+        mouse-cursor: pointer;
+        function drag() {
+            root.set-value((root.middle - self.y - self.mouse-y) / (root.track-height / 2 - 4px) * root.range);
+        }
+        pointer-event(e) => { if (e.kind == PointerEventKind.down) { self.drag(); } }
+        moved => { self.drag(); }
+    }
+}
+
+export component Switch inherits Pressable {
+    in property <bool> checked;
+    in property <string> hint;
+    height: 48px;
+    border-radius: 12px;
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text { text: root.label; color: Theme.on-surface; font-size: 13px; font-weight: 500; overflow: elide; }
+            Text { text: root.hint; color: Theme.on-surface-variant; font-size: 12px; overflow: elide; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 48px; height: 28px; border-radius: 14px;
+                background: root.checked ? Theme.primary : Theme.container-highest;
+                border-width: root.checked ? 0px : 2px;
+                border-color: Theme.outline;
+                animate background { duration: 150ms; }
+                Rectangle {
+                    property <length> d: root.checked ? 20px : 14px;
+                    width: d; height: d; border-radius: d / 2;
+                    x: root.checked ? parent.width - self.width - 4px : 7px;
+                    background: root.checked ? Theme.on-primary : Theme.outline;
+                    animate x, d { duration: 200ms; easing: Motion.spring; }
+                }
+            }
+        }
+    }
+}
+
+export component Field inherits Rectangle {
+    in property <string> label;
+    in property <string> hint;
+    in property <bool> secret;
+    in-out property <string> text <=> input.text;
+    callback accepted();
+    public function take-focus() { input.focus(); }
+    public function select-all() { input.select-all(); }
+    public function paste() { input.focus(); input.select-all(); input.paste(); }
+
+    height: 56px;
+    border-radius: 12px;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Theme.primary : Theme.outline;
+    Text {
+        x: 16px;
+        width: parent.width - 32px;
+        visible: input.text == "";
+        text: root.hint;
+        color: Theme.on-surface-variant;
+        font-size: 15px;
+        overflow: elide;
+    }
+    input := TextInput {
+        x: 16px;
+        width: parent.width - 32px;
+        color: Theme.on-surface;
+        selection-background-color: Theme.primary;
+        selection-foreground-color: Theme.on-primary;
+        font-size: 15px;
+        vertical-alignment: center;
+        single-line: true;
+        input-type: root.secret ? InputType.password : InputType.text;
+        accessible-label: root.label;
+        accepted => { root.accepted(); }
+    }
+}
+
+export component SectionTitle inherits Text {
+    color: Theme.primary;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+export component Meter inherits Rectangle {
+    in property <float> level;
+    height: 8px;
+    border-radius: 4px;
+    background: Theme.container-highest;
+    clip: true;
+    accessible-role: progress-indicator;
+    accessible-label: "Voice level";
+    accessible-value: round(root.level * 100);
+    Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.level, 0, 1);
+        border-radius: 4px;
+        background: root.level > 0.9 ? Theme.error : Theme.primary;
+        animate width { duration: 60ms; }
+    }
+}
+
+export component MicPicker inherits Pressable {
+    in property <[string]> mics;
+    in property <int> index: -1;
+    callback pick(int);
+
+    height: 48px;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Theme.outline-variant;
+    label: "Microphone: " + (root.index >= 0 ? root.mics[root.index] : "none");
+    clicked => { mic-menu.show(); }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 12px;
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            text: root.index >= 0 ? root.mics[root.index] : "Choose a microphone";
+            color: Theme.on-surface;
+            font-size: 13px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        VerticalLayout { alignment: center; Icon { source: @image-url("icons/expand_more.svg"); size: 20px; } }
+    }
+    mic-menu := PopupWindow {
+        y: parent.height + 4px;
+        width: root.width;
+        Rectangle {
+            border-radius: 16px;
+            background: Theme.container-high;
+            VerticalLayout {
+                padding: 6px;
+                for mic[i] in root.mics: Pressable {
+                    height: 44px;
+                    border-radius: 12px;
+                    label: mic;
+                    background: i == root.index ? Theme.secondary-container : transparent;
+                    clicked => { root.pick(i); mic-menu.close(); }
+                    Text {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        text: mic;
+                        color: i == root.index ? Theme.on-secondary-container : Theme.on-surface;
+                        font-size: 13px;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Shows how far a list is scrolled.
+export component ScrollHint inherits Rectangle {
+    in property <length> content;
+    in property <length> view;
+    in property <length> offset;
+    width: 4px;
+    border-radius: 2px;
+    background: Theme.outline;
+    height: max(32px, root.view * (root.view / root.content));
+    y: (root.view - self.height) * clamp(-root.offset / max(1px, root.content - root.view), 0, 1);
+}
+
+// A few options of which one is chosen.
+export component Choice inherits VerticalLayout {
+    in property <string> label;
+    in property <[string]> options;
+    in property <int> selected;
+    callback picked(int);
+    spacing: 8px;
+    if root.label != "": Text { text: root.label; color: Theme.on-surface; font-size: 13px; font-weight: 500; wrap: word-wrap; }
+    row := Rectangle {
+        property <length> cell: (self.width - 8px * (root.options.length - 1)) / root.options.length;
+        height: 36px;
+        for name[i] in root.options: Chip {
+            x: i * (row.cell + 8px);
+            width: row.cell;
+            label: name;
+            rest: Theme.container-highest;
+            selected: i == root.selected;
+            clicked => { root.picked(i); }
+        }
+    }
+}
+
+export struct Problem {
+    title: string,
+    help: string,
+    command: string,
+}
+
+// Something missing on this system, with the command that installs it.
+export component ProblemCard inherits Rectangle {
+    in property <Problem> problem;
+    height: box.preferred-height;
+    border-radius: 16px;
+    background: Theme.error-container;
+    accessible-role: groupbox;
+    accessible-label: root.problem.title;
+    box := VerticalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: self.preferred-height;
+        padding: 16px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 10px;
+            Icon { source: @image-url("icons/warning.svg"); tint: Theme.on-error-container; size: 20px; }
+            Text { text: root.problem.title; color: Theme.on-error-container; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+        }
+        Text { text: root.problem.help; color: Theme.on-error-container; font-size: 13px; wrap: word-wrap; }
+        if root.problem.command != "": Rectangle {
+            height: 44px;
+            border-radius: 10px;
+            background: Theme.surface;
+            HorizontalLayout {
+                padding-left: 14px;
+                command := TextInput {
+                    text: root.problem.command;
+                    read-only: true;
+                    single-line: true;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    color: Theme.on-surface;
+                    selection-background-color: Theme.primary;
+                    selection-foreground-color: Theme.on-primary;
+                    font-family: "monospace";
+                    font-size: 13px;
+                    accessible-label: "Command to run in a terminal";
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: @image-url("icons/copy.svg");
+                        label: "Copy the command";
+                        clicked => { command.focus(); command.select-all(); command.copy(); }
+                    }
+                }
+            }
+        }
+        if root.problem.command == "": Text { text: "Install it with your system's package manager."; color: Theme.on-error-container; font-size: 13px; }
+    }
+}

@@ -3,7 +3,9 @@ mod editor;
 mod engine;
 mod hotkeys;
 mod online;
+mod prefs;
 mod store;
+mod system;
 mod theme;
 mod tray;
 mod web;
@@ -25,10 +27,10 @@ use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use tokio::sync::mpsc::UnboundedSender;
 
 use editor::Editor;
-use engine::{Clip, Engine, Preview};
+use engine::{Clip, Engine, Preview, Shared};
 use hotkeys::HotkeyCmd;
 use online::Online;
-use store::{Config, Edit, Sound, Source};
+use store::{Again, Config, Edit, Sound, Source};
 
 slint::include_modules!();
 
@@ -79,6 +81,7 @@ pub enum Msg {
     Hotkeys(HashMap<String, String>),
     HotkeysFailed(String),
     Notice(String),
+    Desktop(theme::Desktop),
 }
 
 pub struct Decoded {
@@ -151,6 +154,8 @@ struct App {
     runtime: tokio::runtime::Handle,
     theme_stamp: [Option<std::time::SystemTime>; 2],
     notice_until: Option<Instant>,
+    desktop: theme::Desktop,
+    problems: Vec<system::Problem>,
     /// While finding the right boost: when it started, and the loudness so far.
     measuring: Option<(Instant, Vec<f32>)>,
     dirty: bool,
@@ -257,6 +262,10 @@ impl App {
                 self.notify(format!("Hotkeys were not set: {why}"));
             }
             Msg::Notice(text) => self.notify(text),
+            Msg::Desktop(desktop) => {
+                self.desktop = desktop;
+                self.apply_theme();
+            }
         }
     }
 
@@ -267,7 +276,18 @@ impl App {
         let Some(Ok(d)) = self.clips.get(&id) else {
             return;
         };
-        self.engine.play(id, d.clip.clone(), sound.gain * d.level);
+        let (clip, gain) = (d.clip.clone(), sound.gain * d.level);
+        self.refresh_playing(); // forgets sounds that ended while the window was closed
+        if self.config.again == Again::Stop && self.playing.remove(&id).is_some() {
+            self.engine.stop(id);
+            return self.refresh_playing();
+        }
+        if self.config.one_at_a_time {
+            self.engine.stop_all();
+            self.playing.clear();
+        }
+        let overlap = self.config.again == Again::Overlap;
+        self.engine.play(id, clip, gain, overlap);
         self.playing.insert(id, Instant::now());
         self.refresh_playing();
     }
@@ -358,10 +378,12 @@ impl App {
     /// Rebuilds the tiles. `refresh_playing` handles the frequent, small updates.
     fn rebuild(&mut self) {
         let query = self.ui.get_query().to_lowercase();
-        let items: Vec<SoundItem> = self
-            .config
-            .sounds
-            .iter()
+        let mut sounds: Vec<&Sound> = self.config.sounds.iter().collect();
+        if self.config.sort_by_name {
+            sounds.sort_by_key(|s| s.name.to_lowercase());
+        }
+        let items: Vec<SoundItem> = sounds
+            .into_iter()
             .filter(|s| s.name.to_lowercase().contains(query.trim()))
             .map(|s| {
                 let clip = self.clips.get(&s.id);
@@ -420,12 +442,12 @@ impl App {
     }
 
     fn refresh_mics(&mut self) {
-        self.mics = store::microphones();
+        self.mics = system::microphones();
         let current = self
             .config
             .mic
             .clone()
-            .or_else(|| store::default_microphone(&self.mics));
+            .or_else(|| system::default_microphone(&self.mics));
         let labels: Vec<slint::SharedString> =
             self.mics.iter().map(|m| m.1.as_str().into()).collect();
         self.ui.set_mics(ModelRc::new(VecModel::from(labels)));
@@ -434,7 +456,7 @@ impl App {
             .iter()
             .position(|m| Some(&m.0) == current.as_ref());
         self.ui.set_mic_index(index.map_or(-1, |i| i as i32));
-        let ours = store::system_microphone().as_deref() == Some(engine::NODE_NAME);
+        let ours = system::system_microphone().as_deref() == Some(engine::NODE_NAME);
         self.ui.set_default_mic(ours);
     }
 
@@ -452,7 +474,7 @@ impl App {
         } else {
             engine::NODE_NAME
         };
-        if let Err(e) = store::set_system_microphone(target) {
+        if let Err(e) = system::set_system_microphone(target) {
             self.notify(format!("The default mic was not changed: {e}"));
         }
         // From here on "the system default" no longer says which mic is the real one.
@@ -477,6 +499,15 @@ impl App {
         self.dirty = true;
     }
 
+    /// Opens the real mic while something on screen needs to hear it.
+    fn listen(&self) {
+        let welcoming = self.ui.get_welcoming() && self.ui.window().is_visible();
+        let wanted = welcoming || self.measuring.is_some();
+        if wanted != self.engine.shared.measuring.load(Relaxed) {
+            self.engine.set_measuring(wanted);
+        }
+    }
+
     fn measure(&mut self) {
         let Some((since, readings)) = &mut self.measuring else {
             return;
@@ -492,7 +523,6 @@ impl App {
         }
         let boost = dsp::boost_for(readings);
         self.measuring = None;
-        self.engine.set_measuring(false);
         match boost {
             Some(db) => {
                 self.config.boost = db;
@@ -536,6 +566,7 @@ impl App {
             self.ui.set_notice("".into());
         }
         self.measure();
+        self.listen();
         let s = &self.engine.shared;
         self.ui.set_in_use(s.in_use.load(Relaxed));
         self.ui.set_failed(s.failed.load(Relaxed));
@@ -548,12 +579,25 @@ impl App {
         self.online_tick();
     }
 
-    fn follow_theme(&mut self) {
+    fn apply_theme(&self) {
+        let (mode, colour) = (self.config.mode, self.config.colour.as_deref());
+        theme::apply(&self.ui, mode, colour, self.desktop);
+    }
+
+    /// Every few seconds: notices what changed around the app.
+    fn look_around(&mut self) {
         let stamp = theme::stamp();
         if stamp != self.theme_stamp {
             self.theme_stamp = stamp;
-            theme::apply(&self.ui);
+            self.apply_theme();
         }
+        if self.engine.stopped() {
+            // PipeWire was restarted, for example by an update.
+            let shared = self.engine.shared.clone();
+            self.engine = Engine::start(shared, self.config.mic.clone());
+            self.playing.clear();
+        }
+        self.check_system();
     }
 }
 
@@ -616,7 +660,12 @@ fn connect_callbacks(ui: &AppWindow) {
                 match pick_files().await {
                     Ok(files) if files.is_empty() => {}
                     Ok(files) => post(Msg::Import(files)),
-                    Err(e) => post(Msg::Notice(format!("The file picker did not open: {e}"))),
+                    Err(e) => post(Msg::Notice(match e {
+                        e if system::no_portal(&e) => "Your desktop has no file picker for apps. \
+                            Install xdg-desktop-portal, or run: materialboard add FILE"
+                            .into(),
+                        e => format!("The file picker did not open: {e}"),
+                    })),
                 }
             });
         });
@@ -666,7 +715,6 @@ fn connect_callbacks(ui: &AppWindow) {
         with_app(|a| {
             if a.measuring.is_none() {
                 a.measuring = Some((Instant::now(), vec![]));
-                a.engine.set_measuring(true);
             }
         });
     });
@@ -678,14 +726,6 @@ fn connect_callbacks(ui: &AppWindow) {
             let on = !a.engine.shared.hear_self.load(Relaxed);
             a.engine.set_hear_self(on);
             a.ui.set_hear_self(on);
-        });
-    });
-    ui.on_toggle_autostart(|| {
-        with_app(|a| {
-            if let Err(e) = store::set_autostart(!store::autostart_enabled()) {
-                a.notify(format!("Start at login was not changed: {e}"));
-            }
-            a.ui.set_autostart(store::autostart_enabled());
         });
     });
     ui.on_set_gain(|which, value| {
@@ -703,11 +743,16 @@ fn connect_callbacks(ui: &AppWindow) {
     });
     editor::connect(ui);
     online::connect(ui);
+    prefs::connect(ui);
     ui.on_remove(|id| {
         with_app(|a| a.remove(id as u32));
     });
-    ui.window()
-        .on_close_requested(|| slint::CloseRequestResponse::HideWindow);
+    ui.window().on_close_requested(|| {
+        if with_app(|a| a.config.keep_running) == Some(false) {
+            post(Msg::Quit);
+        }
+        slint::CloseRequestResponse::HideWindow
+    });
 }
 
 fn socket_path() -> PathBuf {
@@ -748,11 +793,41 @@ fn serve(listener: UnixListener) {
     });
 }
 
-const USAGE: &str =
-    "usage: materialboard [--hidden | show | play NAME | add FILE... | stop | mute | quit]";
+const HELP: &str = "\
+MaterialBoard: a soundboard and voice effects with its own virtual microphone
+
+usage: materialboard [COMMAND]
+
+  (nothing)     open the window, starting the app if needed
+  --hidden      start in the background
+  play NAME     play a sound; part of its name is enough
+  add FILE...   add audio or video files
+  list          print the names of all sounds
+  stop          stop all sounds
+  mute          mute or unmute your voice
+  show          open the window
+  quit          quit, which removes the virtual microphone
+  --version     print the version";
 
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("--help" | "-h" | "help") => {
+            println!("{HELP}");
+            return Ok(());
+        }
+        Some("--version" | "-V") => {
+            println!("materialboard {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some("list") => {
+            for sound in Config::load().sounds {
+                println!("{}", sound.name);
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
     let hidden = args.first().is_some_and(|a| a == "--hidden");
     let request: Vec<String> = match args.first().map(String::as_str) {
         None | Some("--hidden") => vec!["show".into()],
@@ -767,7 +842,7 @@ fn main() -> Result<()> {
         _ => vec![args.join(" ")],
     };
     if request.is_empty() || request.iter().any(|r| parse_command(r).is_none()) {
-        bail!(USAGE);
+        bail!("\"{}\" is not a command\n\n{HELP}", args.join(" "));
     }
 
     // One instance only: a second launch talks to the first.
@@ -790,26 +865,28 @@ fn main() -> Result<()> {
         .build()?;
     let mut config = Config::load();
     config.voice_gain = config.voice_gain.min(1.0); // louder than this is the boost's job
-    let _ = slint::set_xdg_app_id(store::APP_ID);
+    let _ = slint::set_xdg_app_id(system::APP_ID);
     let ui = AppWindow::new()?;
     let mic = config
         .mic
         .clone()
-        .or_else(|| store::default_microphone(&store::microphones()));
+        .or_else(|| system::default_microphone(&system::microphones()));
     if !hidden && config.mic.is_none() {
         // Opened by hand, so the desktop has settled. At login a mic may not be listed yet.
         config.mic = mic.clone();
         config.save()?;
     }
-    let engine = Engine::start(mic);
-    engine.shared.boost.set(config.boost);
-    for (live, db) in engine.shared.eq.iter().zip(config.eq) {
+    let shared = Shared::new();
+    shared.boost.set(config.boost);
+    for (live, db) in shared.eq.iter().zip(config.eq) {
         live.set(db);
     }
-    engine.shared.voice_gain.set(config.voice_gain);
-    engine.shared.others_gain.set(config.others_gain);
-    engine.shared.monitor_gain.set(config.monitor_gain);
-    engine.shared.effect.store(config.effect, Relaxed);
+    shared.voice_gain.set(config.voice_gain);
+    shared.others_gain.set(config.others_gain);
+    shared.monitor_gain.set(config.monitor_gain);
+    shared.duck.set(config.duck);
+    shared.effect.store(config.effect, Relaxed);
+    let engine = Engine::start(Arc::new(shared), mic);
 
     let model = Rc::new(VecModel::default());
     ui.set_sounds(model.clone().into());
@@ -827,12 +904,19 @@ fn main() -> Result<()> {
     ui.set_voice_gain(config.voice_gain);
     ui.set_others_gain(config.others_gain);
     ui.set_monitor_gain(config.monitor_gain);
-    ui.set_autostart(store::autostart_enabled());
-    theme::apply(&ui);
+    ui.set_welcoming(!config.welcomed);
     connect_callbacks(&ui);
 
     let (hotkeys, hotkey_rx) = tokio::sync::mpsc::unbounded_channel();
-    runtime.spawn(hotkeys::run(hotkey_rx));
+    runtime.spawn(async {
+        // First of all, or the desktop cannot tell which app is asking.
+        if let Ok(id) = system::APP_ID.parse()
+            && let Err(e) = ashpd::register_host_app(id).await
+        {
+            eprintln!("could not register with the desktop portal: {e}");
+        }
+        tokio::join!(theme::watch(), hotkeys::run(hotkey_rx));
+    });
     let _tray = match runtime.block_on(
         // At login we can be up before the panel is; the icon then appears once it is ready.
         tray::Tray.assume_sni_available(true).spawn(),
@@ -866,10 +950,15 @@ fn main() -> Result<()> {
         runtime: runtime.handle().clone(),
         theme_stamp: theme::stamp(),
         notice_until: None,
+        desktop: theme::Desktop::default(),
+        problems: vec![],
         measuring: None,
         dirty: false,
     };
     app.refresh_mics();
+    app.check_system();
+    app.apply_theme();
+    app.show_prefs();
     app.show_eq();
     app.rebuild();
     if app.config.hotkeys {
@@ -888,9 +977,9 @@ fn main() -> Result<()> {
     tick.start(TimerMode::Repeated, Duration::from_millis(40), || {
         with_app(App::tick);
     });
-    let theme_timer = Timer::default();
-    theme_timer.start(TimerMode::Repeated, Duration::from_secs(3), || {
-        with_app(App::follow_theme);
+    let slow_tick = Timer::default();
+    slow_tick.start(TimerMode::Repeated, Duration::from_secs(3), || {
+        with_app(App::look_around);
     });
 
     if !hidden {

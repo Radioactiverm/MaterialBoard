@@ -1,9 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=MaterialBoard
+GenericName=Soundboard
 Comment=Soundboard and voice effects with a virtual microphone
 Exec=@BIN@
-Icon=net.local.materialboard
+Icon=io.github.radioactiverm.MaterialBoard
 Terminal=false
 Categories=AudioVideo;Audio;
+Keywords=microphone;mic;voice;changer;equalizer;equaliser;boost;
 StartupNotify=true

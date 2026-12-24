@@ -1,0 +1,32 @@
+# Maintainer: Radioactiverm
+pkgname=materialboard-git
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Soundboard and voice changer with its own virtual microphone"
+arch=(x86_64 aarch64)
+url="https://github.com/Radioactiverm/MaterialBoard"
+license=(GPL-3.0-or-later)
+depends=(ffmpeg fontconfig gcc-libs glibc libglvnd libpipewire libpulse libxkbcommon pipewire-pulse wayland)
+optdepends=('xdg-desktop-portal: file picker, hotkeys and desktop colours')
+makedepends=(cargo clang git)
+provides=(materialboard)
+conflicts=(materialboard)
+options=(!lto)
+source=("git+$url.git")
+sha256sums=(SKIP)
+
+pkgver() {
+    cd MaterialBoard
+    printf '%s.r%s.g%s' "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" \
+        "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+check() {
+    cd MaterialBoard
+    cargo test --release --locked
+}
+
+package() {
+    cd MaterialBoard
+    PREFIX=/usr DESTDIR="$pkgdir" ./install.sh
+}

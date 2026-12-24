@@ -1,0 +1,261 @@
+// The settings screen. Everything that rarely changes lives here, not in the main window.
+
+import { Theme, Motion } from "theme.slint";
+import { Icon, Pressable, Button, Slider, Switch, SectionTitle, Choice, ScrollHint, Problem } from "widgets.slint";
+
+export enum Setting { autostart, keep-running, one-at-a-time, sort-by-name }
+export enum Place { sounds, source, issues, licence }
+
+export global Prefs {
+    in property <string> version;
+    in property <[Problem]> problems;
+
+    in property <int> mode;
+    /// 0 follows the desktop, the rest are `colours`.
+    in property <int> colour;
+    in property <[{name: string, colour: color}]> colours;
+    in property <int> again;
+    in property <bool> one-at-a-time;
+    in property <bool> sort-by-name;
+    in property <float> duck;
+    in property <bool> autostart;
+    in property <bool> keep-running;
+
+    callback set-mode(int);
+    callback set-colour(int);
+    callback set-again(int);
+    callback set-duck(float);
+    callback flip(Setting);
+    callback open(Place);
+    callback forget-key();
+}
+
+component Swatch inherits Pressable {
+    in property <color> colour;
+    in property <bool> selected;
+    width: 40px;
+    height: 40px;
+    border-radius: selected ? 12px : 20px;
+    background: colour;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    animate border-radius { duration: 220ms; easing: Motion.spring; }
+    if root.selected: Icon { source: @image-url("icons/check.svg"); tint: white; size: 22px; }
+}
+
+component Group inherits Rectangle {
+    in property <string> title;
+    height: self.preferred-height;
+    border-radius: 20px;
+    background: Theme.container-low;
+    VerticalLayout {
+        padding: 18px;
+        spacing: 12px;
+        SectionTitle { text: root.title; }
+        @children
+    }
+}
+
+export component SettingsDialog inherits Rectangle {
+    in property <bool> hotkeys-on;
+    in property <bool> online-key;
+    callback close();
+    callback hotkeys();
+    callback get-key();
+    callback introduce();
+
+    property <bool> forgetting;
+
+    background: #00000099;
+    TouchArea { clicked => { root.close(); } }
+    Rectangle {
+        width: 660px;
+        height: min(760px, root.height - 64px);
+        border-radius: 28px;
+        background: Theme.container-high;
+        clip: true;
+        accessible-role: groupbox;
+        accessible-label: "Settings";
+        TouchArea { }
+        VerticalLayout {
+            padding-top: 20px;
+            HorizontalLayout {
+                padding-left: 24px;
+                padding-right: 16px;
+                padding-bottom: 12px;
+                Text { text: "Settings"; color: Theme.on-surface; font-size: 22px; font-weight: 700; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                Button { label: "Done"; fill: transparent; text-color: Theme.primary; clicked => { root.close(); } }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                clip: true;
+                page := Flickable {
+                    mouse-drag-pan-enabled: false;
+                    content-width: self.width;
+                    content-height: groups.preferred-height;
+                    groups := VerticalLayout {
+                        width: page.width;
+                        padding-left: 24px;
+                        padding-right: 24px;
+                        padding-bottom: 24px;
+                        spacing: 12px;
+
+                        Group {
+                            title: "Look";
+                            Choice {
+                                options: ["Like my desktop", "Light", "Dark"];
+                                selected: Prefs.mode;
+                                picked(i) => { Prefs.set-mode(i); }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    Text { text: "Colour"; color: Theme.on-surface; font-size: 13px; font-weight: 500; }
+                                    Text {
+                                        text: Prefs.colour == 0 ? "Follows your desktop" : Prefs.colours[Prefs.colour - 1].name;
+                                        color: Theme.on-surface-variant;
+                                        font-size: 12px;
+                                    }
+                                }
+                                Button {
+                                    label: "Automatic";
+                                    fill: Prefs.colour == 0 ? Theme.primary : Theme.container-highest;
+                                    text-color: Prefs.colour == 0 ? Theme.on-primary : Theme.on-surface;
+                                    clicked => { Prefs.set-colour(0); }
+                                }
+                                for c[i] in Prefs.colours: Swatch {
+                                    label: c.name;
+                                    colour: c.colour;
+                                    selected: Prefs.colour == i + 1;
+                                    clicked => { Prefs.set-colour(i + 1); }
+                                }
+                            }
+                        }
+
+                        Group {
+                            title: "Sounds";
+                            Choice {
+                                label: "Pressing a sound that is already playing";
+                                options: ["Starts it over", "Stops it", "Plays it on top"];
+                                selected: Prefs.again;
+                                picked(i) => { Prefs.set-again(i); }
+                            }
+                            Switch {
+                                label: "Only one sound at a time";
+                                hint: "A new sound stops the one before it";
+                                checked: Prefs.one-at-a-time;
+                                clicked => { Prefs.flip(Setting.one-at-a-time); }
+                            }
+                            Switch {
+                                label: "Sort by name";
+                                hint: "Otherwise in the order you added them";
+                                checked: Prefs.sort-by-name;
+                                clicked => { Prefs.flip(Setting.sort-by-name); }
+                            }
+                            Slider {
+                                label: "Lower my voice while a sound plays";
+                                value: Prefs.duck;
+                                changed(v) => { Prefs.set-duck(v); }
+                            }
+                        }
+
+                        Group {
+                            title: "App";
+                            Switch {
+                                label: "Start at login";
+                                hint: "In the background, so the mic is always there";
+                                checked: Prefs.autostart;
+                                clicked => { Prefs.flip(Setting.autostart); }
+                            }
+                            Switch {
+                                label: "Keep running when I close the window";
+                                hint: "Open it again from the tray or the app menu";
+                                checked: Prefs.keep-running;
+                                clicked => { Prefs.flip(Setting.keep-running); }
+                            }
+                        }
+
+                        Group {
+                            title: "Hotkeys";
+                            Text {
+                                text: "Play sounds from inside a game. Your desktop asks which keys to use and keeps them in its own settings.";
+                                color: Theme.on-surface-variant;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                Button {
+                                    label: root.hotkeys-on ? "Change hotkeys" : "Set hotkeys";
+                                    icon: @image-url("icons/keyboard.svg");
+                                    clicked => { root.hotkeys(); }
+                                }
+                            }
+                        }
+
+                        Group {
+                            title: "Files and accounts";
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: 8px;
+                                Button { label: "Open the sounds folder"; clicked => { Prefs.open(Place.sounds); } }
+                                Button {
+                                    visible: !root.online-key;
+                                    label: "Get a Freesound key";
+                                    clicked => { root.get-key(); }
+                                }
+                            }
+                            if root.online-key: HorizontalLayout {
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    Text { text: "Freesound key saved"; color: Theme.on-surface; font-size: 13px; font-weight: 500; }
+                                    Text { text: "Only on this computer, readable only by you"; color: Theme.on-surface-variant; font-size: 12px; }
+                                }
+                                Button {
+                                    label: root.forgetting ? "Really remove it?" : "Remove";
+                                    fill: root.forgetting ? Theme.error-container : transparent;
+                                    text-color: root.forgetting ? Theme.on-error-container : Theme.error;
+                                    clicked => {
+                                        if (root.forgetting) { Prefs.forget-key(); }
+                                        root.forgetting = !root.forgetting;
+                                    }
+                                }
+                            }
+                        }
+
+                        Group {
+                            title: "About";
+                            Text {
+                                text: "MaterialBoard " + Prefs.version + "\nFree software under the GNU GPL, version 3 or later. It comes with no warranty. Made with Slint, PipeWire and FFmpeg.";
+                                color: Theme.on-surface-variant;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: 8px;
+                                Button { label: "Source code"; clicked => { Prefs.open(Place.source); } }
+                                Button { label: "Report a problem"; clicked => { Prefs.open(Place.issues); } }
+                                Button { label: "Licence"; clicked => { Prefs.open(Place.licence); } }
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                Button { label: "Show the introduction again"; clicked => { root.introduce(); } }
+                            }
+                        }
+                    }
+                }
+                if page.content-height > page.height: ScrollHint {
+                    x: parent.width - 10px;
+                    content: page.content-height;
+                    view: page.height;
+                    offset: page.content-y;
+                }
+            }
+        }
+    }
+}

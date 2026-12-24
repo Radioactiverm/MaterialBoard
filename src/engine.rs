@@ -62,9 +62,29 @@ pub struct Shared {
     /// True while at least one app is recording from the virtual mic.
     pub in_use: AtomicBool,
     pub failed: AtomicBool,
+    /// How much quieter your voice gets while a sound plays, 0.0 to 1.0.
+    pub duck: AtomicF32,
 }
 
 impl Shared {
+    pub fn new() -> Shared {
+        Shared {
+            eq: std::array::from_fn(|_| AtomicF32::new(0.0)),
+            boost: AtomicF32::new(0.0),
+            voice_gain: AtomicF32::new(1.0),
+            others_gain: AtomicF32::new(0.8),
+            monitor_gain: AtomicF32::new(0.5),
+            muted: AtomicBool::new(false),
+            hear_self: AtomicBool::new(false),
+            effect: AtomicU32::new(0),
+            voice_peak: AtomicF32::new(0.0),
+            mic_level: AtomicF32::new(0.0),
+            measuring: AtomicBool::new(false),
+            in_use: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
+            duck: AtomicF32::new(0.0),
+        }
+    }
     /// The real mic is only open while something needs it.
     fn needs_mic(&self) -> bool {
         self.in_use.load(Relaxed) || self.hear_self.load(Relaxed) || self.measuring.load(Relaxed)
@@ -114,6 +134,8 @@ enum Cmd {
         id: u32,
         clip: Clip,
         gain: f32,
+        /// Leave the same sound running if it already plays.
+        overlap: bool,
         at: Instant,
     },
     Stop(u32),
@@ -130,36 +152,25 @@ pub struct Engine {
     to_mic: Producer<Cmd>,
     to_monitor: Producer<Cmd>,
     control: pw::channel::Sender<Control>,
+    thread: thread::JoinHandle<()>,
 }
 
 impl Engine {
-    pub fn start(mic: Option<String>) -> Engine {
-        let shared = Arc::new(Shared {
-            eq: std::array::from_fn(|_| AtomicF32::new(0.0)),
-            boost: AtomicF32::new(0.0),
-            voice_gain: AtomicF32::new(1.0),
-            others_gain: AtomicF32::new(0.8),
-            monitor_gain: AtomicF32::new(0.5),
-            muted: AtomicBool::new(false),
-            hear_self: AtomicBool::new(false),
-            effect: AtomicU32::new(0),
-            voice_peak: AtomicF32::new(0.0),
-            mic_level: AtomicF32::new(0.0),
-            measuring: AtomicBool::new(false),
-            in_use: AtomicBool::new(false),
-            failed: AtomicBool::new(false),
-        });
+    /// Runs until PipeWire goes away; `shared` then says so, and a new one can be started.
+    pub fn start(shared: Arc<Shared>, mic: Option<String>) -> Engine {
         let (to_mic, mic_cmds) = RingBuffer::new(64);
         let (to_monitor, monitor_cmds) = RingBuffer::new(64);
         let (control, control_rx) = pw::channel::channel();
         let s = shared.clone();
-        thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("pipewire".into())
             .spawn(move || {
                 if let Err(e) = run(s.clone(), mic, mic_cmds, monitor_cmds, control_rx) {
                     eprintln!("audio engine stopped: {e}");
                 }
                 s.failed.store(true, Relaxed);
+                s.in_use.store(false, Relaxed);
+                s.voice_peak.set(0.0);
             })
             .expect("spawn audio thread");
         Engine {
@@ -167,7 +178,12 @@ impl Engine {
             to_mic,
             to_monitor,
             control,
+            thread,
         }
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.thread.is_finished()
     }
 
     fn send(&mut self, cmd: Cmd) {
@@ -175,11 +191,12 @@ impl Engine {
         let _ = self.to_mic.push(cmd.clone());
         let _ = self.to_monitor.push(cmd);
     }
-    pub fn play(&mut self, id: u32, clip: Clip, gain: f32) {
+    pub fn play(&mut self, id: u32, clip: Clip, gain: f32, overlap: bool) {
         self.send(Cmd::Play {
             id,
             clip,
             gain,
+            overlap,
             at: Instant::now(),
         });
     }
@@ -252,8 +269,16 @@ impl Mixer {
         self.last_run = now;
         while let Ok(cmd) = self.cmds.pop() {
             match cmd {
-                Cmd::Play { id, clip, gain, at } => {
-                    self.fade_where(|v| v.id == id);
+                Cmd::Play {
+                    id,
+                    clip,
+                    gain,
+                    overlap,
+                    at,
+                } => {
+                    if !overlap {
+                        self.fade_where(|v| v.id == id);
+                    }
                     if now.duration_since(at) < STALE && self.voices.len() < MAX_VOICES {
                         self.voices.push(Voice {
                             id,
@@ -360,7 +385,7 @@ fn write_block(stream: &Stream, mut fill: impl FnMut(usize, &mut dyn FnMut([f32;
     if let Some(bytes) = data.data() {
         let room = bytes.len() / FRAME;
         frames = if wanted == 0 { room } else { wanted.min(room) };
-        let mut slots = bytes.chunks_exact_mut(FRAME).take(frames);
+        let mut slots = bytes.as_chunks_mut::<FRAME>().0.iter_mut().take(frames);
         fill(frames, &mut |[l, r]| {
             if let Some(slot) = slots.next() {
                 slot[..4].copy_from_slice(&l.to_le_bytes());
@@ -475,7 +500,7 @@ fn run(
             let eq = std::array::from_fn(|i| s.eq[i].get());
             tone.begin_block(eq, s.boost.get(), size / 4);
             let mut peak = 0.0f32;
-            for b in bytes.chunks_exact(4) {
+            for b in bytes.as_chunks::<4>().0 {
                 let x = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
                 let (before_boost, x) = tone.process(x);
                 energy += (before_boost * before_boost - energy) * 0.0005; // about 40 ms
@@ -515,17 +540,16 @@ fn run(
         .process(move |stream, _| {
             mixer.begin_block();
             let sounds = s.others_gain.get();
-            let target = dsp::duck_gain(level, duck).clamp(0.0, 1.0);
-            let from = duck;
-            duck = target;
             let mut peak = 0.0f32;
             write_block(stream, |frames, out| {
+                let from = duck;
+                duck = dsp::duck_gain(level, s.duck.get(), from, frames);
                 trim_backlog(&mut voice_rx, frames);
                 for i in 0..frames {
                     let [l, r] = mixer.next_frame().map(|x| x * sounds);
                     peak = peak.max(l.abs()).max(r.abs());
                     // Glide between duck values, or each block edge would click.
-                    let g = from + (target - from) * i as f32 / frames as f32;
+                    let g = from + (duck - from) * i as f32 / frames as f32;
                     let v = voice_rx.pop().unwrap_or(0.0) * g;
                     out([dsp::soft_clip(l + v), dsp::soft_clip(r + v)]);
                 }
@@ -679,6 +703,7 @@ fn run(
         })
         .register();
 
+    shared.failed.store(false, Relaxed);
     mainloop.run();
     Ok(())
 }
@@ -697,6 +722,25 @@ mod tests {
         let out = (0..frames).map(|_| m.next_frame()[0]).collect();
         m.end_block();
         out
+    }
+
+    #[test]
+    fn a_sound_starts_over_or_plays_on_top_of_itself() {
+        for (overlap, voices) in [(false, 1), (true, 2)] {
+            let (mut tx, mut m) = mixer();
+            for _ in 0..2 {
+                let play = Cmd::Play {
+                    id: 1,
+                    clip: Arc::new(vec![0.1; 20_000]),
+                    gain: 1.0,
+                    overlap,
+                    at: Instant::now(),
+                };
+                tx.push(play).ok().unwrap();
+                block(&mut m, 960);
+            }
+            assert_eq!(m.voices.len(), voices);
+        }
     }
 
     #[test]

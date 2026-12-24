@@ -8,8 +8,7 @@ use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut, Shortcut};
 use futures_util::StreamExt;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use crate::store::APP_ID;
-use crate::{Msg, post};
+use crate::{Msg, post, system};
 
 pub enum HotkeyCmd {
     /// (Re)register these sounds. The desktop asks about any it has not seen before.
@@ -35,12 +34,6 @@ fn message_for(id: &str) -> Option<Msg> {
 }
 
 pub async fn run(mut commands: UnboundedReceiver<HotkeyCmd>) {
-    // Without this the desktop cannot tell which app is asking.
-    if let Ok(id) = APP_ID.parse()
-        && let Err(e) = ashpd::register_host_app(id).await
-    {
-        eprintln!("could not register with the desktop portal: {e}");
-    }
     let mut next = commands.recv().await;
     while let Some(cmd) = next {
         next = match cmd {
@@ -48,11 +41,21 @@ pub async fn run(mut commands: UnboundedReceiver<HotkeyCmd>) {
             HotkeyCmd::Bind(sounds) => match session(sounds, &mut commands).await {
                 Ok(next) => next,
                 Err(e) => {
-                    post(Msg::HotkeysFailed(e.to_string()));
+                    post(Msg::HotkeysFailed(explain(&e)));
                     commands.recv().await
                 }
             },
         };
+    }
+}
+
+fn explain(e: &anyhow::Error) -> String {
+    if system::no_portal(e) {
+        "your desktop doesn't offer them to apps. Set a shortcut for \"materialboard play NAME\" \
+            in its keyboard settings instead."
+            .into()
+    } else {
+        e.to_string()
     }
 }
 

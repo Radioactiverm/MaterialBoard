@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.radioactiverm.MaterialBoard</id>
+  <name>MaterialBoard</name>
+  <summary>Soundboard and voice effects with a virtual microphone</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <developer id="io.github.radioactiverm">
+    <name>Radioactiverm</name>
+  </developer>
+  <description>
+    <p>MaterialBoard adds a microphone to your computer that carries your voice and your sounds. Pick it in any call, game, recorder or browser.</p>
+    <ul>
+      <li>Play sounds with a click, a hotkey or a command</li>
+      <li>Boost a quiet microphone, shape it with an equaliser or change your voice</li>
+      <li>Add audio or video files, trim them and set the volume of every track</li>
+      <li>Search Freesound or add a sound from a MyInstants link</li>
+      <li>Material 3 colours that follow your desktop</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.radioactiverm.MaterialBoard.desktop</launchable>
+  <url type="homepage">https://github.com/Radioactiverm/MaterialBoard</url>
+  <url type="bugtracker">https://github.com/Radioactiverm/MaterialBoard/issues</url>
+  <url type="vcs-browser">https://github.com/Radioactiverm/MaterialBoard</url>
+  <provides>
+    <binary>materialboard</binary>
+  </provides>
+  <screenshots>
+    <screenshot type="default">
+      <caption>The board, with the microphone controls on the right</caption>
+      <image>https://raw.githubusercontent.com/Radioactiverm/MaterialBoard/main/docs/screenshots/board.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Trimming a sound and setting the volume of its tracks</caption>
+      <image>https://raw.githubusercontent.com/Radioactiverm/MaterialBoard/main/docs/screenshots/editor.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.0.0" date="2026-12-25"/>
+  </releases>
+</component>

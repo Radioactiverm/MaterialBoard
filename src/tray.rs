@@ -1,6 +1,6 @@
 use ksni::menu::{MenuItem, StandardItem};
 
-use crate::store::APP_ID;
+use crate::system::APP_ID;
 use crate::{Msg, post};
 
 /// The logo at normal and high-density panel sizes, drawn by `build.rs`.

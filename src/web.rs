@@ -93,6 +93,10 @@ pub fn key() -> Option<String> {
     Some(key.trim().to_owned()).filter(|k| !k.is_empty())
 }
 
+pub fn forget_key() -> io::Result<()> {
+    fs::remove_file(key_file())
+}
+
 /// Kept apart from the settings, and readable only by you.
 pub fn save_key(key: &str) -> Result<()> {
     let key = key.trim();

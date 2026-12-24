@@ -1,0 +1,32 @@
+name: Something doesn't work
+description: A sound that won't play, a mic that stays silent, a crash…
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      placeholder: I pressed … and …
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can someone else see it?
+      placeholder: |
+        1. Open …
+        2. Press …
+  - type: input
+    id: system
+    attributes:
+      label: Your system
+      description: Distribution, desktop, and the version from Settings → About
+      placeholder: Fedora 43, GNOME, MaterialBoard 1.0.0
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Messages in the terminal
+      description: Quit MaterialBoard, run `materialboard` in a terminal, and paste what it prints. Remove anything private.
+      render: text

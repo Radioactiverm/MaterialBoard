@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu 24.04
+            image: ubuntu:24.04
+            setup: >-
+              apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends
+              ca-certificates curl git build-essential pkg-config libclang-dev libpipewire-0.3-dev
+              libfontconfig-dev ffmpeg pulseaudio-utils file
+          - name: Fedora
+            image: fedora:latest
+            setup: >-
+              dnf install -y curl git gcc gcc-c++ make pkgconf-pkg-config clang-devel pipewire-devel
+              fontconfig-devel ffmpeg-free pulseaudio-utils
+          - name: Arch Linux
+            image: archlinux:latest
+            setup: >-
+              pacman -Syu --noconfirm --needed base-devel curl git clang libpipewire fontconfig ffmpeg
+              libpulse
+    steps:
+      - name: Install what the build needs
+        run: ${{ matrix.setup }}
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: |
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal -c clippy,rustfmt
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+      - run: cargo fmt --check
+      - run: cargo clippy --release --all-targets --locked -- -D warnings
+      - run: cargo test --release --locked
+      - name: Install into a folder and start it
+        run: |
+          PREFIX=/usr DESTDIR=/tmp/package ./install.sh
+          /tmp/package/usr/bin/materialboard --version
+          grep -x 'Exec=/usr/bin/materialboard' /tmp/package/usr/share/applications/*.desktop
+
+  files:
+    name: Scripts and desktop files
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends appstream desktop-file-utils shellcheck
+      - run: shellcheck install.sh packaging/deb.sh
+      - run: desktop-file-validate assets/*.desktop
+      - run: appstreamcli validate --no-net --explain assets/*.metainfo.xml

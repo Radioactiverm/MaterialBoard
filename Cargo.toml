@@ -1,14 +1,22 @@
 [package]
 name = "materialboard"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
+description = "A soundboard and voice changer for Linux with its own virtual microphone"
+license = "GPL-3.0-or-later"
+rust-version = "1.95"
+repository = "https://github.com/Radioactiverm/MaterialBoard"
+readme = "README.md"
+keywords = ["soundboard", "pipewire", "microphone", "voice-changer", "linux"]
+categories = ["multimedia::audio"]
 
 [dependencies]
 anyhow = "1.0.105"
-ashpd = { version = "0.14", features = ["file_chooser", "global_shortcuts"] }
+ashpd = { version = "0.14", features = ["file_chooser", "global_shortcuts", "settings"] }
 futures-util = "0.3.34"
 ksni = "0.3"
 libc = "0.2.192"
+material-colors = "0.5"
 pipewire = { version = "0.10", features = ["v0_3_49"] }
 rtrb = "0.4.1"
 serde = { version = "1", features = ["derive"] }

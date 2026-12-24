@@ -2,7 +2,7 @@ use std::{env, fs, path::Path};
 
 use resvg::{tiny_skia, usvg};
 
-const LOGO: &str = "assets/net.local.materialboard.svg";
+const LOGO: &str = "assets/io.github.radioactiverm.MaterialBoard.svg";
 
 fn main() {
     slint_build::compile("ui/app.slint").expect("the interface should compile");

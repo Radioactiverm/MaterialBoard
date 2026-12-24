@@ -1,29 +1,114 @@
+<div align="center">
+
+<img src="assets/io.github.radioactiverm.MaterialBoard.svg" width="112" alt="">
+
 # MaterialBoard
 
-Soundboard and voice effects with its own virtual microphone, for Linux with PipeWire.
+A soundboard and voice changer for Linux, with its own virtual microphone.
 
-- Pick **MaterialBoard Mic** as the input device in Discord, a game, OBS or a browser.
-- **Add sounds** takes audio and video files. Only the sound of a video is kept, with all of its audio tracks.
-- **Find online** searches [Freesound](https://freesound.org): listen to a result in your headphones, then **Add** it. This needs a free key from <https://freesound.org/apiv2/apply>, which the app asks for once.
-- For [MyInstants](https://www.myinstants.com), copy the link of a sound and press **Paste MyInstants link**. No key needed.
-- The pencil on a tile opens the editor: trim the start and end, set the volume of each track, or press **Only this** to hear one alone. Previews play in your headphones only, and nothing is cut from the file, so every edit can be undone.
-- **Find the right boost** listens to you talk for five seconds and sets the mic volume; the equaliser shapes it.
-- **Use as my default mic** sends the same voice to apps that record the system default, such as clip recorders.
-- Closing the window keeps the mic available; quit from the tray icon.
-- `./install.sh` tests, builds and installs it for your user.
-- From a terminal: `materialboard play NAME`, `add FILE...`, `stop`, `mute`, `show`, `quit`.
+[![CI](https://github.com/Radioactiverm/MaterialBoard/actions/workflows/ci.yml/badge.svg)](https://github.com/Radioactiverm/MaterialBoard/actions/workflows/ci.yml)
+[![Licence: GPL-3.0-or-later](https://img.shields.io/badge/licence-GPL--3.0--or--later-6750a4)](LICENSE)
 
-| File | What it does |
+<img src="docs/screenshots/board.png" alt="The board with sounds, and the microphone controls on the right">
+
+</div>
+
+MaterialBoard adds a microphone called **MaterialBoard Mic** to your computer. It carries your voice and your sounds, so it works in Discord, games, OBS, browsers and anything else that can pick a microphone.
+
+## What it does
+
+- **Soundboard.** Play sounds with a click, a global hotkey or a command. Others and your own headphones have separate volumes.
+- **Better mic.** Boost a quiet microphone by up to 30 dB, or let the app listen to you for five seconds and choose. A 5-band equaliser shapes it and a limiter keeps it from clipping.
+- **Voice effects.** Deep, Chipmunk, Monster, Robot, Radio, Echo and Cave.
+- **Audio and video.** Add either; only the sound of a video is kept, with all its audio tracks. Trim it, set the volume of each track, or listen to one alone. Edits never touch the original, so they can always be undone.
+- **Sounds from the internet.** Search [Freesound](https://freesound.org) (needs a free key, which the app helps you get), or paste a [MyInstants](https://www.myinstants.com) link.
+- **Ducking.** Lower your voice while a sound plays, as much as you like.
+- **Material 3.** Follows your desktop's light or dark mode and accent colour, or use your own.
+
+<table>
+<tr>
+<td><img src="docs/screenshots/editor.png" alt="Trimming a sound"></td>
+<td><img src="docs/screenshots/settings.png" alt="Settings in light mode"></td>
+</tr>
+</table>
+
+## Install
+
+You need a Linux desktop with **PipeWire** (the default on current versions of most distributions), plus `ffmpeg` and `pactl`. If either is missing, the app shows the command that installs it.
+
+### Arch Linux
+
+```bash
+git clone https://github.com/Radioactiverm/MaterialBoard.git
+cd MaterialBoard/packaging/arch
+makepkg -si
+```
+
+### Build it yourself
+
+Install [Rust](https://rustup.rs) 1.95 or newer and the build packages:
+
+| Distribution | Command |
 | --- | --- |
-| `src/engine.rs` | PipeWire streams: real mic in, virtual mic out, your headphones |
-| `src/dsp.rs` | Equaliser, boost, limiter, voice effects, voice ducking |
-| `src/main.rs` | App state, command line, connects the interface to the engine |
-| `src/editor.rs` | The edit dialog: trimming, track volumes, preview |
-| `src/online.rs` | The "Find sounds online" dialog |
-| `src/web.rs` | Freesound search, MyInstants links, downloads |
-| `src/hotkeys.rs` | Global hotkeys through the desktop portal |
-| `src/store.rs` | Settings, sound library, taking audio out of videos and decoding it through ffmpeg |
-| `src/theme.rs` | Colours from kde-material-you-colors |
-| `ui/app.slint` | The interface |
+| Debian 13, Ubuntu 24.04 or newer | `sudo apt install build-essential pkg-config libclang-dev libpipewire-0.3-dev libfontconfig-dev ffmpeg pulseaudio-utils` |
+| Fedora | `sudo dnf install gcc gcc-c++ clang-devel pipewire-devel fontconfig-devel ffmpeg-free pulseaudio-utils` |
+| Arch | `sudo pacman -S --needed base-devel clang libpipewire fontconfig ffmpeg libpulse` |
 
-Needs `ffmpeg` (with `ffprobe`) and `pactl`.
+Then:
+
+```bash
+git clone https://github.com/Radioactiverm/MaterialBoard.git
+cd MaterialBoard
+./install.sh
+```
+
+This installs into `~/.local` for your user only. `./install.sh --uninstall` removes it and leaves your sounds and settings.
+
+## Using it
+
+The first start shows you around: it checks your system, finds your microphone and sets the boost. After that, pick **MaterialBoard Mic** as the input device in your app.
+
+Closing the window keeps the mic available. Quit from the tray icon, or change this in the settings.
+
+| Keys | |
+| --- | --- |
+| `Ctrl+F` | Search your sounds |
+| `Ctrl+O` | Add files |
+| `Ctrl+,` | Settings |
+| `Esc` | Close a dialog |
+
+### From a terminal or a script
+
+```bash
+materialboard play "air horn"   # part of the name is enough
+materialboard add sound.mp3 clip.mkv
+materialboard list
+materialboard stop
+materialboard mute
+```
+
+### Global hotkeys
+
+MaterialBoard asks your desktop for hotkeys through the [GlobalShortcuts portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html), which KDE Plasma, GNOME 48 and newer, and Hyprland support. Elsewhere, bind `materialboard play NAME` to a key in your desktop's own settings.
+
+## Questions
+
+**Others can't hear me.** Check that the app you talk in uses MaterialBoard Mic, that the bar in MaterialBoard moves when you speak, and that the round mic button isn't muted.
+
+**Others hear an echo of my sounds.** They reach your real microphone through your speakers. Use headphones, or lower "Sounds, in my headphones".
+
+**The sounds are cut off or crackle in Discord.** Turn off its noise suppression and echo cancellation; they remove everything that isn't a voice.
+
+**Where are my files?** Sounds are in `~/.local/share/materialboard/sounds`, settings in `~/.config/materialboard`.
+
+**Does it send anything anywhere?** Only when you use **Find online**: your search goes to Freesound, and links you paste are fetched from MyInstants. There are no statistics and no accounts.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), and [docs/overview.md](docs/overview.md) for how it works inside.
+
+## Licence
+
+[GPL-3.0-or-later](LICENSE). The interface is made with [Slint](https://slint.dev), under its GPLv3 option. The icons are Google's [Material Icons](https://github.com/google/material-design-icons) (Apache-2.0).
+
+Sounds you find online have their own licences. MaterialBoard shows them; please respect them.

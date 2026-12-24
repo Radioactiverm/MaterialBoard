@@ -1,0 +1,34 @@
+# Contributing
+
+Bug reports, ideas and pull requests are welcome. For anything bigger than a fix, open an issue first so we can agree on the approach.
+
+## Building
+
+Install the [build packages](README.md#build-it-yourself) for your distribution and [Rust](https://rustup.rs), then:
+
+```bash
+cargo run --release
+```
+
+Only one copy of the app runs at a time. Quit an installed one first (`materialboard quit`), or your new build only opens the old window. A development build uses the same settings and sounds; set `XDG_CONFIG_HOME` and `XDG_DATA_HOME` to other folders to keep yours out of it.
+
+## Before you open a pull request
+
+```bash
+cargo fmt
+cargo clippy --release --all-targets
+cargo test --release
+```
+
+The same checks run on Ubuntu, Fedora and Arch for every pull request. The tests need `ffmpeg`.
+
+## Finding your way
+
+[docs/overview.md](docs/overview.md) explains how the parts fit together. Two rules matter most:
+
+- **Never wait on the audio thread.** The callbacks in `src/engine.rs` must not allocate, lock, or touch files. Settings reach them through atomics, commands through a lock-free queue, and finished clips are freed elsewhere.
+- **Keep the interface in Slint and the state in Rust.** Colours come from `ui/theme.slint`, never as fixed values, so light, dark and every accent colour keep working.
+
+## Licence
+
+By contributing you agree that your work is released under the GPL, version 3 or later, like the rest of MaterialBoard.

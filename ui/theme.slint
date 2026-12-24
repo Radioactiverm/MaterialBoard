@@ -1,0 +1,30 @@
+// Defaults are the Material 3 baseline dark scheme; Rust replaces them at start.
+export global Theme {
+    in property <string> font: "";
+    in property <color> surface: #141218;
+    in property <color> container-low: #1d1b20;
+    in property <color> container: #211f26;
+    in property <color> container-high: #2b2930;
+    in property <color> container-highest: #36343b;
+    in property <color> on-surface: #e6e0e9;
+    in property <color> on-surface-variant: #cac4d0;
+    in property <color> outline: #938f99;
+    in property <color> outline-variant: #49454f;
+    in property <color> primary: #d0bcff;
+    in property <color> on-primary: #381e72;
+    in property <color> primary-container: #4f378b;
+    in property <color> on-primary-container: #eaddff;
+    in property <color> secondary-container: #4a4458;
+    in property <color> on-secondary-container: #e8def8;
+    in property <color> tertiary-container: #633b48;
+    in property <color> on-tertiary-container: #ffd8e4;
+    in property <color> error: #f2b8b5;
+    in property <color> error-container: #8c1d18;
+    in property <color> on-error-container: #f9dedc;
+    in property <color> inverse-surface: #e6e0e9;
+    in property <color> inverse-on-surface: #322f35;
+}
+
+export global Motion {
+    out property <easing> spring: cubic-bezier(0.2, 0.0, 0.0, 1.0);
+}

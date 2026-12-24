@@ -1,0 +1,218 @@
+// The introduction, shown once: check the system, pick a mic, use it, add sounds.
+
+import { Theme, Motion } from "theme.slint";
+import { Icon, Button, Slider, Switch, Meter, MicPicker, ProblemCard } from "widgets.slint";
+import { Prefs, Setting } from "settings.slint";
+
+component Title inherits Text {
+    color: Theme.on-surface;
+    font-size: 30px;
+    font-weight: 700;
+    wrap: word-wrap;
+}
+
+component Body inherits Text {
+    color: Theme.on-surface-variant;
+    font-size: 15px;
+    wrap: word-wrap;
+}
+
+component Point inherits HorizontalLayout {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> text;
+    spacing: 16px;
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 44px;
+            height: 44px;
+            border-radius: 14px;
+            background: Theme.primary-container;
+            Icon { source: root.icon; tint: Theme.on-primary-container; size: 22px; }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        Text { text: root.title; color: Theme.on-surface; font-size: 15px; font-weight: 700; }
+        Text { text: root.text; color: Theme.on-surface-variant; font-size: 13px; wrap: word-wrap; }
+    }
+}
+
+export component Welcome inherits Rectangle {
+    in property <image> logo;
+    in property <[string]> mics;
+    in property <int> mic-index;
+    in property <float> level;
+    in-out property <float> boost;
+    in property <float> boost-max;
+    in property <int> measuring;
+    in property <bool> in-use;
+    in property <bool> default-mic;
+    in property <int> total;
+    callback pick-mic(int);
+    callback set-boost(float);
+    callback find-boost();
+    callback toggle-default-mic();
+    callback add();
+    /// Finished. True if the search for sounds online should open next.
+    callback done(bool);
+
+    property <int> step;
+    property <int> last: 3;
+
+    background: Theme.surface;
+    TouchArea { }
+
+    VerticalLayout {
+        x: (parent.width - self.width) / 2;
+        width: 580px;
+        padding-top: 40px;
+        padding-bottom: 28px;
+        spacing: 24px;
+
+        VerticalLayout {
+            vertical-stretch: 1;
+            alignment: center;
+            spacing: 20px;
+
+            if root.step == 0: VerticalLayout {
+                spacing: 20px;
+                HorizontalLayout {
+                    alignment: start;
+                    Image { source: root.logo; width: 84px; height: 84px; }
+                }
+                Title { text: "Welcome to MaterialBoard"; }
+                if Prefs.problems.length == 0: VerticalLayout {
+                    spacing: 16px;
+                    Point { icon: @image-url("icons/play.svg"); title: "Play sounds into any call or game"; text: "It adds a microphone to your computer that carries your voice and your sounds."; }
+                    Point { icon: @image-url("icons/mic.svg"); title: "Sound better"; text: "Boost a quiet mic, shape it with an equaliser, or change your voice."; }
+                    Point { icon: @image-url("icons/edit.svg"); title: "Bring your own clips"; text: "Add audio or video, trim it, and set the volume of every track in it."; }
+                }
+                if Prefs.problems.length > 0: Body { text: "Something is missing on this computer. Run this in a terminal; the message goes away by itself once it is there."; }
+                for problem in Prefs.problems: ProblemCard { problem: problem; }
+            }
+
+            if root.step == 1: VerticalLayout {
+                spacing: 20px;
+                Title { text: "Which microphone do you use?"; }
+                Body { text: "Say something. The bar moves when the right one is chosen."; }
+                MicPicker { mics: root.mics; index: root.mic-index; pick(i) => { root.pick-mic(i); } }
+                Meter { level: root.level; }
+                Slider {
+                    label: "Boost";
+                    decibels: true;
+                    maximum: root.boost-max;
+                    value <=> root.boost;
+                    changed(v) => { root.set-boost(v); }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    Button {
+                        label: root.measuring > 0 ? "Talk normally…  " + root.measuring : "Find the right boost for me";
+                        icon: @image-url("icons/mic.svg");
+                        fill: root.measuring > 0 ? Theme.primary : Theme.secondary-container;
+                        text-color: root.measuring > 0 ? Theme.on-primary : Theme.on-secondary-container;
+                        clicked => { root.find-boost(); }
+                    }
+                }
+            }
+
+            if root.step == 2: VerticalLayout {
+                spacing: 20px;
+                Title { text: "Choose it in your apps"; }
+                Body { text: "In Discord, OBS, a game or your browser, open the voice settings and pick this as the input device:"; }
+                Rectangle {
+                    height: 72px;
+                    border-radius: root.in-use ? 36px : 20px;
+                    background: root.in-use ? Theme.primary-container : Theme.container-high;
+                    animate border-radius { duration: 320ms; easing: Motion.spring; }
+                    animate background { duration: 200ms; }
+                    HorizontalLayout {
+                        padding-left: 24px;
+                        padding-right: 24px;
+                        spacing: 16px;
+                        VerticalLayout {
+                            alignment: center;
+                            Icon { source: @image-url("icons/mic.svg"); tint: root.in-use ? Theme.on-primary-container : Theme.on-surface; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            Text { text: "MaterialBoard Mic"; color: root.in-use ? Theme.on-primary-container : Theme.on-surface; font-size: 17px; font-weight: 700; }
+                            Text {
+                                text: root.in-use ? "It works: an app is listening" : "No app is listening yet. You can do this later.";
+                                color: root.in-use ? Theme.on-primary-container : Theme.on-surface-variant;
+                                font-size: 13px;
+                            }
+                        }
+                    }
+                }
+                Switch {
+                    label: "Use it as my default mic";
+                    hint: "Apps set to the default microphone then use it without asking";
+                    checked: root.default-mic;
+                    clicked => { root.toggle-default-mic(); }
+                }
+                Switch {
+                    label: "Start at login";
+                    hint: "In the background, so your apps always find the mic";
+                    checked: Prefs.autostart;
+                    clicked => { Prefs.flip(Setting.autostart); }
+                }
+            }
+
+            if root.step == 3: VerticalLayout {
+                spacing: 20px;
+                Title { text: "Add your first sounds"; }
+                Point { icon: @image-url("icons/add.svg"); title: "From your files"; text: "Audio or video, one or many. Video is turned into sound for you."; }
+                Point { icon: @image-url("icons/search.svg"); title: "From the internet"; text: "Search Freesound, or paste the link of a sound on MyInstants."; }
+                Point { icon: @image-url("icons/headphones.svg"); title: "You hear them too"; text: "Your headphones have their own volume, separate from what others hear."; }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    Button { label: "Add files"; icon: @image-url("icons/add.svg"); clicked => { root.add(); } }
+                    Button { label: "Find online"; icon: @image-url("icons/search.svg"); clicked => { root.done(true); } }
+                    if root.total > 0: Text {
+                        text: root.total == 1 ? "1 sound on your board" : root.total + " sounds on your board";
+                        color: Theme.primary;
+                        font-size: 13px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    spacing: 6px;
+                    for i in root.last + 1: Rectangle {
+                        width: i == root.step ? 24px : 8px;
+                        height: 8px;
+                        border-radius: 4px;
+                        background: i == root.step ? Theme.primary : Theme.outline-variant;
+                        animate width { duration: 220ms; easing: Motion.spring; }
+                    }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button {
+                label: root.step == 0 ? "Skip" : "Back";
+                fill: transparent;
+                text-color: Theme.primary;
+                clicked => { if (root.step == 0) { root.done(false); } else { root.step -= 1; } }
+            }
+            Button {
+                label: root.step == 0 ? "Get started" : root.step == root.last ? "Open my board" : "Next";
+                fill: Theme.primary;
+                text-color: Theme.on-primary;
+                clicked => { if (root.step == root.last) { root.done(false); } else { root.step += 1; } }
+            }
+        }
+    }
+}

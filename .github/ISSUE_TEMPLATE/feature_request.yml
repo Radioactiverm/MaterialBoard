@@ -1,0 +1,10 @@
+name: Idea
+description: Something MaterialBoard should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What would you like to do, and what gets in the way today?
+    validations:
+      required: true

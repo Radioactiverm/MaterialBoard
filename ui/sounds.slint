@@ -1,0 +1,206 @@
+// Everything that draws a sound: tiles and the trimming waveform.
+
+import { Theme, Motion } from "theme.slint";
+import { Pressable, IconButton } from "widgets.slint";
+
+export struct SoundItem {
+    id: int,
+    name: string,
+    detail: string,
+    hotkey: string,
+    wave: [float],
+    ready: bool,
+    playing: bool,
+    progress: float,
+}
+
+export struct TrackItem {
+    name: string,
+    volume: float,
+    muted: bool,
+    alone: bool,
+}
+
+// Times are in seconds into the file.
+export struct EditView {
+    gain: float,
+    ready: bool,
+    start: float,
+    end: float,
+    view-start: float,
+    view-end: float,
+    zoomed: bool,
+    start-text: string,
+    end-text: string,
+    length-text: string,
+}
+
+export struct OnlineItem {
+    name: string,
+    detail: string,
+    playing: bool,
+    loading: bool,
+    adding: bool,
+    added: bool,
+}
+
+export component Tile inherits Pressable {
+    in property <SoundItem> item;
+    property <int> tone: mod(item.id, 3);
+    property <color> fill: tone == 0 ? Theme.primary-container : tone == 1 ? Theme.secondary-container : Theme.tertiary-container;
+    property <color> on-fill: tone == 0 ? Theme.on-primary-container : tone == 1 ? Theme.on-secondary-container : Theme.on-tertiary-container;
+    callback edit();
+    callback stop();
+
+    label: item.name;
+    enabled: item.ready;
+    ink: on-fill;
+    // Expressive shape: a tile rounds off while its sound plays.
+    border-radius: item.playing ? 40px : self.pressed ? 14px : 22px;
+    background: item.ready ? fill : Theme.container-high;
+    clip: true;
+    animate border-radius { duration: 320ms; easing: Motion.spring; }
+
+    Text {
+        x: 20px; y: 18px;
+        width: parent.width - 76px;
+        text: root.item.name;
+        color: root.item.ready ? root.on-fill : Theme.on-surface-variant;
+        font-size: 16px;
+        font-weight: 700;
+        overflow: elide;
+    }
+    HorizontalLayout {
+        x: 20px; y: 46px;
+        width: parent.width - 40px;
+        height: 36px;
+        spacing: 2px;
+        for bar[i] in root.item.wave: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Rectangle {
+                height: max(3px, 34px * bar);
+                border-radius: 1.5px;
+                background: root.on-fill;
+                opacity: !root.item.playing || i < root.item.progress * root.item.wave.length ? 0.9 : 0.35;
+            }
+        }
+    }
+    Text {
+        x: 20px; y: parent.height - self.height - 14px;
+        width: parent.width - 40px;
+        text: root.item.hotkey == "" ? root.item.detail : root.item.detail + "  ·  " + root.item.hotkey;
+        color: root.item.ready ? root.on-fill : Theme.on-surface-variant;
+        opacity: 0.85;
+        font-size: 12px;
+        font-weight: 500;
+        overflow: elide;
+    }
+}
+
+// The waveform with a handle at each end of the part that plays.
+export component TrimBar inherits Rectangle {
+    in property <[float]> wave;
+    in property <EditView> view;
+    in property <float> playhead: -1;
+    callback trim(bool, float);
+    callback play(float);
+
+    property <length> inset: 10px;
+    property <length> room: root.width - 2 * inset;
+    property <float> seconds: max(0.001, view.view-end - view.view-start);
+    property <length> start-x: x-of(view.start);
+    property <length> end-x: x-of(view.end);
+
+    pure function x-of(t: float) -> length {
+        return inset + room * clamp((t - view.view-start) / seconds, 0, 1);
+    }
+    pure function time-at(x: length) -> float {
+        return view.view-start + clamp((x - inset) / room, 0, 1) * seconds;
+    }
+    pure function near(x: length, handle: length) -> bool {
+        return abs((x - handle) / 1px) < 14;
+    }
+
+    border-radius: 16px;
+    background: Theme.container-low;
+    clip: true;
+
+    Rectangle {
+        visible: root.view.ready;
+        x: root.start-x;
+        width: root.end-x - root.start-x;
+        background: Theme.secondary-container;
+    }
+    for bar[i] in root.wave: Rectangle {
+        property <length> cell: root.room / root.wave.length;
+        property <length> middle: root.inset + (i + 0.5) * cell;
+        x: middle - self.width / 2;
+        width: cell - 1.5px;
+        height: max(2px, (root.height - 28px) * bar);
+        border-radius: 1px;
+        background: middle >= root.start-x && middle <= root.end-x ? Theme.primary : Theme.outline-variant;
+    }
+    if root.playhead >= 0: Rectangle {
+        x: root.x-of(root.playhead) - 1px;
+        width: 2px;
+        background: Theme.on-surface;
+    }
+    for end in [false, true]: Rectangle {
+        visible: root.view.ready;
+        x: (end ? root.end-x : root.start-x) - self.width / 2;
+        width: 4px;
+        background: Theme.primary;
+        Rectangle {
+            width: 14px;
+            height: 34px;
+            border-radius: 7px;
+            background: Theme.primary;
+            Rectangle { width: 2px; height: 14px; border-radius: 1px; background: Theme.on-primary; }
+        }
+    }
+    touch := TouchArea {
+        property <int> grabbed: -1;
+        property <bool> at-start: root.near(self.mouse-x, root.start-x);
+        property <bool> at-end: root.near(self.mouse-x, root.end-x);
+        enabled: root.view.ready;
+        mouse-cursor: grabbed >= 0 || at-start || at-end ? ew-resize : pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                if (at-start && at-end) {
+                    // Both ends are here: take the one you can pull away from the other.
+                    self.grabbed = self.mouse-x < (root.start-x + root.end-x) / 2 ? 0 : 1;
+                } else if (at-start || self.mouse-x < root.start-x) {
+                    self.grabbed = 0;
+                } else if (at-end || self.mouse-x > root.end-x) {
+                    self.grabbed = 1;
+                } else {
+                    root.play(root.time-at(self.mouse-x));
+                }
+                if (self.grabbed >= 0 && !at-start && !at-end) {
+                    root.trim(self.grabbed == 1, root.time-at(self.mouse-x));
+                }
+            } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                self.grabbed = -1;
+            }
+        }
+        moved => {
+            if (self.grabbed >= 0) { root.trim(self.grabbed == 1, root.time-at(self.mouse-x)); }
+        }
+    }
+}
+
+// One end of the part, with buttons for the last bit of precision.
+export component Nudge inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> time;
+    callback by(float);
+    IconButton { icon: @image-url("icons/remove.svg"); label: root.label + " 0.1 seconds earlier"; clicked => { root.by(-0.1); } }
+    VerticalLayout {
+        width: 58px;
+        alignment: center;
+        Text { text: root.label; color: Theme.on-surface-variant; font-size: 11px; horizontal-alignment: center; }
+        Text { text: root.time; color: Theme.on-surface; font-size: 14px; font-weight: 600; horizontal-alignment: center; }
+    }
+    IconButton { icon: @image-url("icons/add.svg"); label: root.label + " 0.1 seconds later"; clicked => { root.by(0.1); } }
+}

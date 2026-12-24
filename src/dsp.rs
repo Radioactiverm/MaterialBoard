@@ -353,13 +353,14 @@ pub fn soft_clip(x: f32) -> f32 {
 
 /// Voice "ducking": how loud your voice should be while a sound is playing.
 ///
-/// `sound_level` is the current loudness of the sounds (0.0 = silent, 1.0 = full).
-/// `previous` is the gain this function returned for the block before (starts at 1.0).
-/// Called once per audio block, roughly every 5 to 20 ms. Return 0.0..=1.0.
-pub fn duck_gain(sound_level: f32, previous: f32) -> f32 {
-    // Off for now: your voice stays at full volume while a sound plays.
-    let _ = (sound_level, previous);
-    1.0
+/// `sound` is the current loudness of the sounds and `amount` how far the voice steps back,
+/// both 0.0 to 1.0. `previous` is what this returned for the block before, `frames` ago.
+/// It steps back quickly and returns slowly, so it does not flutter between two words.
+pub fn duck_gain(sound: f32, amount: f32, previous: f32, frames: usize) -> f32 {
+    let target = if sound > 0.01 { 1.0 - amount } else { 1.0 };
+    let seconds = if target < previous { 0.03 } else { 0.35 };
+    let step = 1.0 - (-(frames as f32) / (seconds * RATE as f32)).exp();
+    (previous + (target - previous) * step).clamp(0.0, 1.0)
 }
 
 /// Fades the first and last few milliseconds where audio was cut, which would click.
@@ -370,11 +371,11 @@ pub fn soften_cuts(samples: &mut [f32], start: bool, end: bool) {
         frame.iter_mut().for_each(|x| *x *= g);
     };
     if start {
-        let frames = samples.chunks_exact_mut(2).take(FRAMES);
+        let frames = samples.as_chunks_mut::<2>().0.iter_mut().take(FRAMES);
         frames.enumerate().for_each(|(i, f)| fade(i, f));
     }
     if end {
-        let frames = samples.chunks_exact_mut(2).rev().take(FRAMES);
+        let frames = samples.as_chunks_mut::<2>().0.iter_mut().rev().take(FRAMES);
         frames.enumerate().for_each(|(i, f)| fade(i, f));
     }
 }
@@ -615,19 +616,21 @@ mod tests {
     }
 
     #[test]
-    fn duck_gain_stays_in_range() {
-        for level in [0.0, 0.1, 0.5, 1.0] {
-            let mut g = 1.0;
-            for _ in 0..500 {
-                g = duck_gain(level, g);
-                assert!((0.0..=1.0).contains(&g));
-            }
-        }
-        // Once sounds have been silent for a while, the voice must be back to full.
-        let mut g = 0.2;
-        for _ in 0..500 {
-            g = duck_gain(0.0, g);
-        }
-        assert!(g > 0.95, "voice stuck at {g} after the sound ended");
+    fn the_voice_steps_back_for_a_sound_and_returns() {
+        let after = |sound, amount, from, blocks| {
+            (0..blocks).fold(from, |g, _| duck_gain(sound, amount, g, 480))
+        };
+        assert_eq!(after(0.5, 0.0, 1.0, 100), 1.0, "off means off");
+        assert!(
+            (after(0.5, 0.6, 1.0, 20) - 0.4).abs() < 0.01,
+            "down within 0.2 s"
+        );
+        assert!(after(0.0, 0.6, 0.4, 5) < 0.6, "does not jump back up");
+        assert!(after(0.0, 0.6, 0.4, 200) > 0.99, "back to full after 2 s");
+        assert_eq!(
+            after(1.0, 1.0, 1.0, 1000).max(0.001),
+            0.001,
+            "can go silent"
+        );
     }
 }

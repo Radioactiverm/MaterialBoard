@@ -10,8 +10,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::dsp;
 
-pub const APP_ID: &str = "net.local.materialboard";
-
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Sound {
     pub id: u32,
@@ -55,7 +53,7 @@ impl Track {
         Track {
             name: name.into(),
             volume: 1.0,
-            muted: starts_muted(name),
+            muted: false,
         }
     }
 }
@@ -69,13 +67,27 @@ impl Edit {
     }
 }
 
-/// Whether a track is off when a video is first added. You can switch it on in the editor.
-///
-/// `name` is what the recorder called it, such as "System Audio" or "Microphone".
-fn starts_muted(name: &str) -> bool {
-    // TODO(human): decide which tracks should start switched off, if any.
-    let _ = name;
-    false
+/// What pressing a sound does while it is already playing.
+#[derive(Serialize, Deserialize, Clone, Copy, Default, PartialEq, Debug)]
+#[serde(rename_all = "kebab-case")]
+pub enum Again {
+    #[default]
+    Restart,
+    Stop,
+    Overlap,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Default, PartialEq, Debug)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize)]
@@ -92,6 +104,18 @@ pub struct Config {
     pub monitor_gain: f32,
     pub effect: u32,
     pub hotkeys: bool,
+    pub again: Again,
+    pub one_at_a_time: bool,
+    pub sort_by_name: bool,
+    /// How much quieter your voice gets while a sound plays, 0.0 (not at all) to 1.0.
+    pub duck: f32,
+    pub keep_running: bool,
+    pub mode: Mode,
+    /// "#rrggbb" to build the colours from. None follows the desktop.
+    pub colour: Option<String>,
+    /// The introduction was finished. Settings from before it existed do not need it.
+    #[serde(default = "yes")]
+    pub welcomed: bool,
 }
 
 impl Default for Config {
@@ -107,6 +131,14 @@ impl Default for Config {
             monitor_gain: 0.5,
             effect: 0,
             hotkeys: false,
+            again: Again::default(),
+            one_at_a_time: false,
+            sort_by_name: false,
+            duck: 0.0,
+            keep_running: true,
+            mode: Mode::default(),
+            colour: None,
+            welcomed: false,
         }
     }
 }
@@ -317,7 +349,9 @@ fn track_reader(path: &Path, track: usize, start: f32, rate: usize) -> Command {
 
 fn floats(bytes: &[u8]) -> impl Iterator<Item = f32> {
     bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
@@ -396,88 +430,6 @@ pub fn waveform(samples: &[f32], bars: usize) -> Vec<f32> {
         .collect();
     let top = peaks.iter().fold(0.001f32, |m, p| m.max(*p));
     peaks.iter().map(|p| (p / top).max(0.08)).collect()
-}
-
-/// (node name, label) of every real microphone.
-pub fn microphones() -> Vec<(String, String)> {
-    #[derive(Deserialize)]
-    struct Source {
-        name: String,
-        description: String,
-        #[serde(default)]
-        monitor_source: String,
-    }
-    let Ok(out) = Command::new("pactl")
-        .args(["-f", "json", "list", "sources"])
-        .output()
-    else {
-        return vec![];
-    };
-    let all: Vec<Source> = serde_json::from_slice(&out.stdout).unwrap_or_default();
-    all.into_iter()
-        .filter(|s| {
-            s.monitor_source.is_empty()
-                && !s.name.ends_with(".monitor")
-                && s.name != crate::engine::NODE_NAME
-        })
-        .map(|s| (s.name, s.description))
-        .collect()
-}
-
-/// The node apps record from when they do not ask for a particular mic.
-pub fn system_microphone() -> Option<String> {
-    let out = Command::new("pactl")
-        .arg("get-default-source")
-        .output()
-        .ok()?;
-    Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
-}
-
-pub fn set_system_microphone(node: &str) -> Result<()> {
-    let out = Command::new("pactl")
-        .args(["set-default-source", node])
-        .output()?;
-    if !out.status.success() {
-        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
-    }
-    Ok(())
-}
-
-/// The mic to use when none was chosen: the system default, unless that is our own.
-pub fn default_microphone(mics: &[(String, String)]) -> Option<String> {
-    let name = system_microphone()?;
-    mics.iter()
-        .find(|m| m.0 == name)
-        .or(mics.first())
-        .map(|m| m.0.clone())
-}
-
-fn autostart_file() -> PathBuf {
-    config_dir().join(format!("autostart/{APP_ID}.desktop"))
-}
-
-pub fn autostart_enabled() -> bool {
-    autostart_file().exists()
-}
-
-pub fn set_autostart(on: bool) -> Result<()> {
-    let path = autostart_file();
-    if !on {
-        return match fs::remove_file(path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
-        };
-    }
-    fs::create_dir_all(path.parent().context("autostart path has a parent")?)?;
-    let exe = env::current_exe()?;
-    fs::write(
-        path,
-        format!(
-            "[Desktop Entry]\nType=Application\nName=MaterialBoard\nExec=\"{}\" --hidden\nIcon={APP_ID}\n",
-            exe.display()
-        ),
-    )?;
-    Ok(())
 }
 
 #[cfg(test)]
