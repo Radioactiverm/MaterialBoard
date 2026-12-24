@@ -167,6 +167,8 @@ impl App {
         let path = store::sounds_dir().join(&sound.file);
         let tracks = sound.edit.tracks.len();
         let name = sound.name.as_str().into();
+        let credit = sound.source.as_ref().map(|s| s.credit.as_str());
+        self.ui.set_edit_credit(credit.unwrap_or_default().into());
         self.editor = Some(Editor::new(id, sound.gain, sound.edit.clone()));
         thread::spawn(move || {
             let peaks = store::peaks(&path, tracks);

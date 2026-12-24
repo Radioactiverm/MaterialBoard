@@ -21,6 +21,15 @@ pub struct Sound {
     pub gain: f32,
     #[serde(default)]
     pub edit: Edit,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Source>,
+}
+
+/// Where a sound from the internet came from, and whom to credit for it.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Source {
+    pub url: String,
+    pub credit: String,
 }
 
 /// What to play from a file. The file itself always keeps every track at full length.
@@ -114,6 +123,10 @@ fn base(var: &str, fallback: &str) -> PathBuf {
 
 pub fn config_dir() -> PathBuf {
     base("XDG_CONFIG_HOME", ".config")
+}
+
+pub fn cache_dir() -> PathBuf {
+    base("XDG_CACHE_HOME", ".cache").join("materialboard")
 }
 
 fn config_file() -> PathBuf {

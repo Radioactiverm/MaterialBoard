@@ -30,6 +30,15 @@ export struct EditView {
     length-text: string,
 }
 
+export struct OnlineItem {
+    name: string,
+    detail: string,
+    playing: bool,
+    loading: bool,
+    adding: bool,
+    added: bool,
+}
+
 // Defaults are the Material 3 baseline dark scheme; Rust replaces them with yours.
 export global Theme {
     in property <string> font: "Roboto";
@@ -522,6 +531,44 @@ component Nudge inherits HorizontalLayout {
     IconButton { icon: @image-url("icons/add.svg"); label: root.label + " 0.1 seconds later"; clicked => { root.by(0.1); } }
 }
 
+component Field inherits Rectangle {
+    in property <string> label;
+    in property <string> hint;
+    in property <bool> secret;
+    in-out property <string> text <=> input.text;
+    callback accepted();
+    public function take-focus() { input.focus(); }
+    public function select-all() { input.select-all(); }
+    public function paste() { input.focus(); input.select-all(); input.paste(); }
+
+    height: 56px;
+    border-radius: 12px;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Theme.primary : Theme.outline;
+    Text {
+        x: 16px;
+        width: parent.width - 32px;
+        visible: input.text == "";
+        text: root.hint;
+        color: Theme.on-surface-variant;
+        font-size: 15px;
+        overflow: elide;
+    }
+    input := TextInput {
+        x: 16px;
+        width: parent.width - 32px;
+        color: Theme.on-surface;
+        selection-background-color: Theme.primary;
+        selection-foreground-color: Theme.on-primary;
+        font-size: 15px;
+        vertical-alignment: center;
+        single-line: true;
+        input-type: root.secret ? InputType.password : InputType.text;
+        accessible-label: root.label;
+        accepted => { root.accepted(); }
+    }
+}
+
 component SectionTitle inherits Text {
     color: Theme.primary;
     font-size: 13px;
@@ -603,6 +650,23 @@ export component AppWindow inherits Window {
     callback edit-pause();
     callback remove(int);
 
+    in property <string> edit-credit;
+
+    in property <[OnlineItem]> online-found;
+    in property <string> online-status;
+    in property <bool> online-more;
+    in property <bool> online-key;
+    callback online-go(string);
+    callback online-link(string);
+    callback online-next();
+    callback online-play(int);
+    callback online-add(int);
+    callback online-close();
+    callback online-save-key(string) -> bool;
+    callback online-get-key();
+    callback online-browse(string);
+
+    property <bool> online;
     property <int> editing: -1;
     property <float> editing-gain: 1;
     property <bool> confirm-remove;
@@ -612,7 +676,7 @@ export component AppWindow inherits Window {
         root.editing-gain = root.edit.gain;
         root.confirm-remove = false;
         root.editing = id;
-        name-input.focus();
+        name-input.take-focus();
         name-input.select-all();
     }
     function close-editor() {
@@ -681,7 +745,7 @@ export component AppWindow inherits Window {
                     property <int> columns: max(1, floor((self.width + gap) / (208px + gap)));
                     property <length> tile-width: (self.width - gap * (columns - 1)) / columns;
                     content-width: self.width;
-                    content-height: ceil(root.sounds.length / columns) * (120px + gap) + 80px;
+                    content-height: ceil(root.sounds.length / columns) * (120px + gap) + 136px;
 
                     for item[i] in root.sounds: tile := Tile {
                         x: mod(i, flick.columns) * (flick.tile-width + flick.gap);
@@ -703,7 +767,7 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                if flick.content-height > flick.height + 80px: Rectangle {
+                if flick.content-height > flick.height + 136px: Rectangle {
                     x: parent.width - 4px;
                     width: 4px;
                     border-radius: 2px;
@@ -732,6 +796,23 @@ export component AppWindow inherits Window {
                         font-size: 14px;
                         horizontal-alignment: center;
                         wrap: word-wrap;
+                    }
+                }
+                Button {
+                    x: parent.width - self.width - 16px;
+                    y: parent.height - self.height - 84px;
+                    width: self.min-width;
+                    height: 48px;
+                    label: "Find online";
+                    icon: @image-url("icons/search.svg");
+                    border-radius: self.pressed ? 24px : 16px;
+                    drop-shadow-blur: 12px;
+                    drop-shadow-offset-y: 3px;
+                    drop-shadow-color: #00000060;
+                    clicked => {
+                        root.online = true;
+                        online-input.take-focus();
+                        online-input.select-all();
                     }
                 }
                 Button {
@@ -972,23 +1053,15 @@ export component AppWindow inherits Window {
                 padding: 24px;
                 spacing: 18px;
                 Text { text: "Edit sound"; color: Theme.on-surface; font-size: 22px; font-weight: 700; }
-                Rectangle {
-                    height: 56px;
-                    border-radius: 12px;
-                    border-width: name-input.has-focus ? 2px : 1px;
-                    border-color: name-input.has-focus ? Theme.primary : Theme.outline;
-                    name-input := TextInput {
-                        x: 16px;
-                        width: parent.width - 32px;
-                        color: Theme.on-surface;
-                        selection-background-color: Theme.primary;
-                        selection-foreground-color: Theme.on-primary;
-                        font-size: 15px;
-                        vertical-alignment: center;
-                        single-line: true;
-                        accessible-label: "Name";
-                        accepted => { root.close-editor(); }
-                    }
+                name-input := Field {
+                    label: "Name";
+                    accepted => { root.close-editor(); }
+                }
+                if root.edit-credit != "": Text {
+                    text: root.edit-credit;
+                    color: Theme.on-surface-variant;
+                    font-size: 12px;
+                    overflow: elide;
                 }
                 TrimBar {
                     height: 112px;
@@ -1112,6 +1185,181 @@ export component AppWindow inherits Window {
                         fill: Theme.primary;
                         text-color: Theme.on-primary;
                         clicked => { root.close-editor(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- find online ----
+    Rectangle {
+        visible: root.online;
+        background: #00000099;
+        function leave() {
+            root.online = false;
+            root.online-close();
+        }
+        TouchArea { clicked => { leave(); } }
+        Rectangle {
+            y: 32px;
+            width: 660px;
+            // Ends above the messages at the bottom of the window.
+            height: min(680px, root.height - 140px);
+            border-radius: 28px;
+            background: Theme.container-high;
+            TouchArea { }
+            VerticalLayout {
+                padding: 24px;
+                spacing: 14px;
+                HorizontalLayout {
+                    Text { text: "Find sounds online"; color: Theme.on-surface; font-size: 22px; font-weight: 700; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { label: "Close"; fill: transparent; text-color: Theme.primary; clicked => { leave(); } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    online-input := Field {
+                        horizontal-stretch: 1;
+                        label: "Search Freesound, or paste a MyInstants link";
+                        hint: self.label;
+                        accepted => { root.online-go(self.text); }
+                    }
+                    Button {
+                        height: 56px;
+                        label: "Search";
+                        fill: Theme.primary;
+                        text-color: Theme.on-primary;
+                        clicked => { root.online-go(online-input.text); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button {
+                        label: "Paste MyInstants link";
+                        icon: @image-url("icons/add.svg");
+                        clicked => {
+                            online-input.paste();
+                            root.online-link(online-input.text);
+                        }
+                    }
+                    Button {
+                        label: "Open MyInstants";
+                        clicked => { root.online-browse(online-input.text); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if !root.online-key: Rectangle {
+                    height: key-card.preferred-height;
+                    border-radius: 16px;
+                    background: Theme.container-low;
+                    key-card := VerticalLayout {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: self.preferred-height;
+                        padding: 16px;
+                        spacing: 12px;
+                        Text {
+                            text: "Searching Freesound needs a free key";
+                            color: Theme.on-surface;
+                            font-size: 15px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: "Sign in at Freesound, ask for a key on the page that opens, and copy the long code under \"Client secret/Api key\" here. It stays on this computer. MyInstants links work without it.";
+                            color: Theme.on-surface-variant;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            VerticalLayout {
+                                alignment: center;
+                                Button { label: "Get a key"; clicked => { root.online-get-key(); } }
+                            }
+                            key-input := Field {
+                                horizontal-stretch: 1;
+                                label: "Freesound key";
+                                hint: "Paste your key";
+                                secret: true;
+                                accepted => { if (root.online-save-key(self.text)) { self.text = ""; } }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Button {
+                                    label: "Save";
+                                    fill: Theme.primary;
+                                    text-color: Theme.on-primary;
+                                    clicked => { if (root.online-save-key(key-input.text)) { key-input.text = ""; } }
+                                }
+                            }
+                        }
+                    }
+                }
+                Text {
+                    text: root.online-status;
+                    color: Theme.on-surface-variant;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 0px;
+                    clip: true;
+                    results := Flickable {
+                        property <length> pitch: 60px;
+                        content-width: self.width;
+                        content-height: root.online-found.length * pitch + (root.online-more ? 56px : 0px);
+                        for item[i] in root.online-found: HorizontalLayout {
+                            y: i * results.pitch;
+                            width: results.width - 12px;
+                            height: results.pitch;
+                            spacing: 12px;
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    icon: item.playing || item.loading ? @image-url("icons/stop.svg") : @image-url("icons/play.svg");
+                                    tint: Theme.primary;
+                                    background: item.playing ? Theme.secondary-container : transparent;
+                                    opacity: item.loading ? 0.5 : 1;
+                                    label: (item.playing || item.loading ? "Stop " : "Play ") + item.name;
+                                    clicked => { root.online-play(i); }
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text { text: item.name; color: Theme.on-surface; font-size: 14px; font-weight: 600; overflow: elide; }
+                                Text { text: item.detail; color: Theme.on-surface-variant; font-size: 12px; overflow: elide; }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Button {
+                                    enabled: !item.adding && !item.added;
+                                    label: item.added ? "Added" : item.adding ? "Adding…" : "Add";
+                                    icon: item.added ? @image-url("icons/check.svg") : @image-url("icons/add.svg");
+                                    fill: item.added ? transparent : Theme.secondary-container;
+                                    text-color: item.added ? Theme.primary : Theme.on-secondary-container;
+                                    clicked => { root.online-add(i); }
+                                }
+                            }
+                        }
+                        if root.online-more: Button {
+                            x: (results.width - self.width) / 2;
+                            y: root.online-found.length * results.pitch + 8px;
+                            width: self.min-width;
+                            label: "Show more";
+                            clicked => { root.online-next(); }
+                        }
+                    }
+                    if results.content-height > results.height: Rectangle {
+                        x: parent.width - 4px;
+                        width: 4px;
+                        border-radius: 2px;
+                        background: Theme.outline;
+                        height: max(32px, results.height * (results.height / results.content-height));
+                        y: (results.height - self.height) * (-results.content-y / (results.content-height - results.height));
                     }
                 }
             }

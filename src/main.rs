@@ -2,9 +2,11 @@ mod dsp;
 mod editor;
 mod engine;
 mod hotkeys;
+mod online;
 mod store;
 mod theme;
 mod tray;
+mod web;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -25,7 +27,8 @@ use tokio::sync::mpsc::UnboundedSender;
 use editor::Editor;
 use engine::{Clip, Engine, Preview};
 use hotkeys::HotkeyCmd;
-use store::{Config, Edit, Sound};
+use online::Online;
+use store::{Config, Edit, Sound, Source};
 
 slint::include_modules!();
 
@@ -63,6 +66,16 @@ pub enum Msg {
         preview: Result<Arc<Preview>>,
     },
     Leveled(u32),
+    Found {
+        round: u32,
+        result: Result<web::Page, web::SearchError>,
+    },
+    OnlinePreview {
+        id: u64,
+        preview: Result<Arc<Preview>>,
+    },
+    OnlineAdded(u64),
+    LinkDone(String),
     Hotkeys(HashMap<String, String>),
     HotkeysFailed(String),
     Notice(String),
@@ -92,6 +105,7 @@ pub struct NewSound {
     edit: Edit,
     decoded: Decoded,
     seconds: f32,
+    source: Option<Source>,
 }
 
 /// Takes the audio out of any audio or video file. The original is only read.
@@ -110,6 +124,7 @@ fn import(path: &Path) -> Result<NewSound> {
         edit,
         decoded,
         seconds,
+        source: None,
     })
 }
 
@@ -131,6 +146,7 @@ struct App {
     /// Removed clips, freed here once the audio thread has let go of them.
     retired: Vec<Arc<dyn std::any::Any + Send + Sync>>,
     editor: Option<Editor>,
+    online: Online,
     hotkeys: UnboundedSender<HotkeyCmd>,
     runtime: tokio::runtime::Handle,
     theme_stamp: [Option<std::time::SystemTime>; 2],
@@ -172,6 +188,8 @@ impl App {
             Msg::StopAll => {
                 self.engine.stop_all();
                 self.pause_preview();
+                self.stop_online();
+                self.show_found();
                 self.playing.clear();
                 self.refresh_playing();
             }
@@ -221,6 +239,10 @@ impl App {
             Msg::Peaks { id, peaks } => self.peaks_ready(id, peaks),
             Msg::Preview { id, span, preview } => self.preview_ready(id, span, preview),
             Msg::Leveled(id) => self.leveled(id),
+            Msg::Found { round, result } => self.found(round, result),
+            Msg::OnlinePreview { id, preview } => self.online_preview(id, preview),
+            Msg::OnlineAdded(id) => self.online_added(id),
+            Msg::LinkDone(status) => self.link_done(&status),
             Msg::Hotkeys(map) => {
                 self.triggers.extend(map);
                 self.ui.set_hotkeys_on(true);
@@ -269,6 +291,7 @@ impl App {
             file,
             gain: 1.0,
             edit: new.edit,
+            source: new.source,
         });
         self.clips.insert(id, Ok(new.decoded));
         self.save();
@@ -522,6 +545,7 @@ impl App {
         }
         self.refresh_playing();
         self.edit_tick();
+        self.online_tick();
     }
 
     fn follow_theme(&mut self) {
@@ -678,6 +702,7 @@ fn connect_callbacks(ui: &AppWindow) {
         });
     });
     editor::connect(ui);
+    online::connect(ui);
     ui.on_remove(|id| {
         with_app(|a| a.remove(id as u32));
     });
@@ -836,6 +861,7 @@ fn main() -> Result<()> {
         model,
         retired: vec![],
         editor: None,
+        online: Online::default(),
         hotkeys,
         runtime: runtime.handle().clone(),
         theme_stamp: theme::stamp(),

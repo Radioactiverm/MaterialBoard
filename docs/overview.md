@@ -29,6 +29,14 @@ One Rust process that creates a virtual PipeWire microphone (`materialboard_mic`
 - One sound can be up to 5 minutes, from any part of a longer file.
 - While the editor (`src/editor.rs`) is open, the tracks play side by side so volumes change live. This preview goes only to the headphones, never to the virtual mic.
 
+## Sounds from the internet
+
+- **Freesound** (`src/web.rs`) is searched through its official API. The app shows author, length and licence, and saves the credit line with the sound; the editor shows it. The free limit is 60 requests a minute and 2000 a day.
+- The API key is in `~/.config/materialboard/freesound-key`, readable only by the user. It is never in `config.json` or in this repo.
+- With a key, Freesound only gives out previews (Ogg, about 192 kbit/s). The original files would need a login.
+- **MyInstants** forbids automated searches in its terms, so the app never searches it. **Open MyInstants** opens the site in the browser, and a pasted link fetches that one sound.
+- Results played in the dialog go only to the headphones, never to the virtual mic, and their files are deleted when the dialog closes.
+
 ## Good to know
 
 - The interface (`ui/app.slint`, Slint) and the audio engine run apart and share settings through atomics, so the audio never waits for the window.
