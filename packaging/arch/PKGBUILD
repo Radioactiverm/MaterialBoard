@@ -21,6 +21,11 @@ pkgver() {
         "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
 }
 
+build() {
+    cd MaterialBoard
+    cargo build --release --locked
+}
+
 check() {
     cd MaterialBoard
     cargo test --release --locked

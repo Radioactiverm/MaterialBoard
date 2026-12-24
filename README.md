@@ -6,7 +6,6 @@
 
 A soundboard and voice changer for Linux, with its own virtual microphone.
 
-[![CI](https://github.com/Radioactiverm/MaterialBoard/actions/workflows/ci.yml/badge.svg)](https://github.com/Radioactiverm/MaterialBoard/actions/workflows/ci.yml)
 [![Licence: GPL-3.0-or-later](https://img.shields.io/badge/licence-GPL--3.0--or--later-6750a4)](LICENSE)
 
 <img src="docs/screenshots/board.png" alt="The board with sounds, and the microphone controls on the right">
