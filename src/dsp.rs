@@ -357,9 +357,41 @@ pub fn soft_clip(x: f32) -> f32 {
 /// `previous` is the gain this function returned for the block before (starts at 1.0).
 /// Called once per audio block, roughly every 5 to 20 ms. Return 0.0..=1.0.
 pub fn duck_gain(sound_level: f32, previous: f32) -> f32 {
-    // TODO(human): decide how your voice should react to a playing sound.
+    // Off for now: your voice stays at full volume while a sound plays.
     let _ = (sound_level, previous);
     1.0
+}
+
+/// Fades the first and last few milliseconds where audio was cut, which would click.
+pub fn soften_cuts(samples: &mut [f32], start: bool, end: bool) {
+    const FRAMES: usize = RATE / 200; // 5 ms
+    let fade = |i: usize, frame: &mut [f32]| {
+        let g = i as f32 / FRAMES as f32;
+        frame.iter_mut().for_each(|x| *x *= g);
+    };
+    if start {
+        let frames = samples.chunks_exact_mut(2).take(FRAMES);
+        frames.enumerate().for_each(|(i, f)| fade(i, f));
+    }
+    if end {
+        let frames = samples.chunks_exact_mut(2).rev().take(FRAMES);
+        frames.enumerate().for_each(|(i, f)| fade(i, f));
+    }
+}
+
+/// Adds tracks together. Returns the sound, and the gain that makes it as loud as the
+/// others *and* respects the volumes: turning the only audible track up still makes it
+/// louder, which evening out the finished mix would undo.
+pub fn mix(tracks: &[Vec<f32>], volumes: &[f32]) -> (Vec<f32>, f32) {
+    let top = volumes.iter().fold(0.0f32, |m, v| m.max(*v));
+    let mut out = vec![0.0; tracks.iter().map(Vec::len).max().unwrap_or(0)];
+    for (track, volume) in tracks.iter().zip(volumes).filter(|t| *t.1 > 0.0) {
+        for (o, x) in out.iter_mut().zip(track) {
+            *o += x * volume / top;
+        }
+    }
+    let level = normalise_gain(&out) * top;
+    (out, level)
 }
 
 /// Gain that brings a clip to a common loudness without letting its peak clip.
@@ -381,6 +413,34 @@ pub fn normalise_gain(samples: &[f32]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn track_volumes_change_the_balance_and_the_loudness() {
+        let tracks = [vec![0.2; 4000], vec![-0.1; 2000]];
+        let heard = |volumes: [f32; 2]| {
+            let (clip, level) = mix(&tracks, &volumes);
+            (clip[0] * level, clip[3000] * level)
+        };
+        // Alone, a track ends up at the common loudness, scaled by its volume.
+        let (full, _) = heard([0.0, 1.0]);
+        assert!((full.abs() - 0.14).abs() < 0.001);
+        assert!((heard([0.0, 0.5]).0 / full - 0.5).abs() < 0.001);
+        // Where only the first plays, the second makes no difference to the balance.
+        let (both, alone) = heard([1.0, 1.0]);
+        assert!((both / alone - 0.5).abs() < 0.001);
+        let (clip, level) = mix(&tracks, &[0.0, 0.0]);
+        assert!(clip.len() == 4000 && level == 0.0);
+    }
+
+    #[test]
+    fn cuts_start_and_end_silent() {
+        let mut s = vec![0.5; 4800];
+        soften_cuts(&mut s, true, false);
+        assert!(s[0] == 0.0 && s[2400] == 0.5 && s[4799] == 0.5);
+        soften_cuts(&mut s, false, true);
+        assert!(s[4799] == 0.0 && s[2400] == 0.5);
+        soften_cuts(&mut [], true, true);
+    }
 
     fn sine(hz: f32, secs: f32) -> Vec<f32> {
         (0..(RATE as f32 * secs) as usize)

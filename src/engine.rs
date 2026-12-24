@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,7 @@ use pw::stream::{Stream, StreamBox, StreamFlags, StreamRc};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::dsp::{self, Effect, MicTone, RATE, VoiceFx};
+use crate::store::MAX_TRACKS;
 
 pub const NODE_NAME: &str = "materialboard_mic";
 pub const NODE_LABEL: &str = "MaterialBoard Mic";
@@ -73,8 +74,42 @@ impl Shared {
 /// Decoded clip: interleaved stereo at 48 kHz.
 pub type Clip = Arc<Vec<f32>>;
 
+/// A sound being edited: its tracks play side by side, so volumes can change live.
+/// Only you hear it; it never goes to the virtual mic.
+pub struct Preview {
+    pub tracks: Vec<Vec<f32>>,
+    pub volumes: Vec<AtomicF32>,
+    pub level: AtomicF32,
+    pub playing: AtomicBool,
+    /// In frames.
+    pos: AtomicUsize,
+}
+
+impl Preview {
+    pub fn new(tracks: Vec<Vec<f32>>, level: f32) -> Preview {
+        Preview {
+            volumes: tracks.iter().map(|_| AtomicF32::new(0.0)).collect(),
+            tracks,
+            level: AtomicF32::new(level),
+            playing: AtomicBool::new(false),
+            pos: AtomicUsize::new(0),
+        }
+    }
+    pub fn seek(&self, seconds: f32) {
+        let frame = (seconds.max(0.0) * RATE as f32) as usize;
+        self.pos.store(frame, Relaxed);
+    }
+    pub fn position(&self) -> f32 {
+        self.pos.load(Relaxed) as f32 / RATE as f32
+    }
+    fn frames(&self) -> usize {
+        self.tracks.iter().map(|t| t.len() / 2).max().unwrap_or(0)
+    }
+}
+
 #[derive(Clone)]
 enum Cmd {
+    Preview(Arc<Preview>),
     Play {
         id: u32,
         clip: Clip,
@@ -148,6 +183,10 @@ impl Engine {
             at: Instant::now(),
         });
     }
+    pub fn preview(&mut self, preview: Arc<Preview>) {
+        preview.playing.store(true, Relaxed);
+        let _ = self.to_monitor.push(Cmd::Preview(preview));
+    }
     pub fn stop(&mut self, id: u32) {
         self.send(Cmd::Stop(id));
     }
@@ -181,6 +220,12 @@ struct Voice {
 struct Mixer {
     cmds: Consumer<Cmd>,
     voices: Vec<Voice>,
+    preview: Option<Arc<Preview>>,
+    /// The volume each preview track has right now, gliding to the one that was set.
+    heard: [f32; MAX_TRACKS],
+    /// Where the preview was when this block began, and where it is now.
+    from: usize,
+    at: usize,
     last_run: Instant,
 }
 
@@ -191,6 +236,10 @@ impl Mixer {
         Self {
             cmds,
             voices: Vec::with_capacity(MAX_VOICES),
+            preview: None,
+            heard: [0.0; MAX_TRACKS],
+            from: 0,
+            at: 0,
             last_run: Instant::now(),
         }
     }
@@ -215,9 +264,24 @@ impl Mixer {
                         });
                     }
                 }
+                Cmd::Preview(p) => {
+                    if !self
+                        .preview
+                        .as_ref()
+                        .is_some_and(|old| Arc::ptr_eq(old, &p))
+                    {
+                        self.heard = [0.0; MAX_TRACKS];
+                    }
+                    p.playing.store(true, Relaxed);
+                    self.preview = Some(p);
+                }
                 Cmd::Stop(id) => self.fade_where(|v| v.id == id),
                 Cmd::StopAll => self.fade_where(|_| true),
             }
+        }
+        if let Some(p) = &self.preview {
+            self.from = p.pos.load(Relaxed);
+            self.at = self.from;
         }
     }
 
@@ -246,6 +310,21 @@ impl Mixer {
             out[1] += frame[1] * g;
             v.pos += 2;
         }
+        if let Some(p) = &self.preview {
+            let level = if p.playing.load(Relaxed) {
+                p.level.get()
+            } else {
+                0.0
+            };
+            for ((track, volume), heard) in p.tracks.iter().zip(&p.volumes).zip(&mut self.heard) {
+                *heard += (volume.get() * level - *heard) * 0.005; // about 4 ms
+                if let Some(frame) = track.get(self.at * 2..self.at * 2 + 2) {
+                    out[0] += frame[0] * *heard;
+                    out[1] += frame[1] * *heard;
+                }
+            }
+            self.at += 1;
+        }
         out
     }
 
@@ -253,6 +332,18 @@ impl Mixer {
         // The app keeps its own handle to every clip, so this never frees audio data here.
         self.voices
             .retain(|v| v.pos + 2 <= v.clip.len() && v.fade != Some(0));
+        if let Some(p) = &self.preview {
+            // Added, not stored: the window may have moved the position meanwhile.
+            p.pos.fetch_add(self.at - self.from, Relaxed);
+            let ended = self.at >= p.frames();
+            if ended {
+                p.playing.store(false, Relaxed);
+            }
+            let silent = self.heard.iter().all(|h| *h < 0.0001);
+            if ended || (silent && !p.playing.load(Relaxed)) {
+                self.preview = None; // the editor holds on to it, so nothing is freed here
+            }
+        }
     }
 }
 
@@ -590,4 +681,58 @@ fn run(
 
     mainloop.run();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mixer() -> (Producer<Cmd>, Mixer) {
+        let (tx, rx) = RingBuffer::new(8);
+        (tx, Mixer::new(rx))
+    }
+
+    fn block(m: &mut Mixer, frames: usize) -> Vec<f32> {
+        m.begin_block();
+        let out = (0..frames).map(|_| m.next_frame()[0]).collect();
+        m.end_block();
+        out
+    }
+
+    #[test]
+    fn preview_tracks_follow_their_volumes_live() {
+        let (mut tx, mut m) = mixer();
+        let p = Arc::new(Preview::new(
+            vec![vec![0.5; 40_000], vec![0.25; 40_000]],
+            1.0,
+        ));
+        p.volumes[0].set(1.0);
+        tx.push(Cmd::Preview(p.clone())).ok().unwrap();
+        let first = block(&mut m, 4800);
+        assert!(first[0] < 0.01, "starts softly");
+        assert!((first[4799] - 0.5).abs() < 0.001);
+        assert!((p.position() - 0.1).abs() < 0.001);
+        // Switch to only the second track.
+        p.volumes[0].set(0.0);
+        p.volumes[1].set(2.0);
+        assert!((block(&mut m, 4800)[4799] - 0.5).abs() < 0.001);
+        p.playing.store(false, Relaxed);
+        assert!(block(&mut m, 4800)[4799].abs() < 0.001);
+        assert!(m.preview.is_none());
+    }
+
+    #[test]
+    fn preview_ends_and_can_start_again_from_anywhere() {
+        let (mut tx, mut m) = mixer();
+        let p = Arc::new(Preview::new(vec![vec![0.5; 9600]], 1.0));
+        p.volumes[0].set(1.0);
+        tx.push(Cmd::Preview(p.clone())).ok().unwrap();
+        block(&mut m, 4800);
+        assert!(!p.playing.load(Relaxed) && m.preview.is_none());
+        p.seek(0.05);
+        tx.push(Cmd::Preview(p.clone())).ok().unwrap();
+        block(&mut m, 480);
+        assert!(p.playing.load(Relaxed));
+        assert!((p.position() - 0.06).abs() < 0.001);
+    }
 }

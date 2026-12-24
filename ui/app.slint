@@ -9,6 +9,27 @@ export struct SoundItem {
     progress: float,
 }
 
+export struct TrackItem {
+    name: string,
+    volume: float,
+    muted: bool,
+    alone: bool,
+}
+
+// Times are in seconds into the file.
+export struct EditView {
+    gain: float,
+    ready: bool,
+    start: float,
+    end: float,
+    view-start: float,
+    view-end: float,
+    zoomed: bool,
+    start-text: string,
+    end-text: string,
+    length-text: string,
+}
+
 // Defaults are the Material 3 baseline dark scheme; Rust replaces them with yours.
 export global Theme {
     in property <string> font: "Roboto";
@@ -394,6 +415,113 @@ component Tile inherits Pressable {
     }
 }
 
+// The waveform with a handle at each end of the part that plays.
+component TrimBar inherits Rectangle {
+    in property <[float]> wave;
+    in property <EditView> view;
+    in property <float> playhead: -1;
+    callback trim(bool, float);
+    callback play(float);
+
+    property <length> inset: 10px;
+    property <length> room: root.width - 2 * inset;
+    property <float> seconds: max(0.001, view.view-end - view.view-start);
+    property <length> start-x: x-of(view.start);
+    property <length> end-x: x-of(view.end);
+
+    pure function x-of(t: float) -> length {
+        return inset + room * clamp((t - view.view-start) / seconds, 0, 1);
+    }
+    pure function time-at(x: length) -> float {
+        return view.view-start + clamp((x - inset) / room, 0, 1) * seconds;
+    }
+    pure function near(x: length, handle: length) -> bool {
+        return abs((x - handle) / 1px) < 14;
+    }
+
+    border-radius: 16px;
+    background: Theme.container-low;
+    clip: true;
+
+    Rectangle {
+        visible: root.view.ready;
+        x: root.start-x;
+        width: root.end-x - root.start-x;
+        background: Theme.secondary-container;
+    }
+    for bar[i] in root.wave: Rectangle {
+        property <length> cell: root.room / root.wave.length;
+        property <length> middle: root.inset + (i + 0.5) * cell;
+        x: middle - self.width / 2;
+        width: cell - 1.5px;
+        height: max(2px, (root.height - 28px) * bar);
+        border-radius: 1px;
+        background: middle >= root.start-x && middle <= root.end-x ? Theme.primary : Theme.outline-variant;
+    }
+    if root.playhead >= 0: Rectangle {
+        x: root.x-of(root.playhead) - 1px;
+        width: 2px;
+        background: Theme.on-surface;
+    }
+    for end in [false, true]: Rectangle {
+        visible: root.view.ready;
+        x: (end ? root.end-x : root.start-x) - self.width / 2;
+        width: 4px;
+        background: Theme.primary;
+        Rectangle {
+            width: 14px;
+            height: 34px;
+            border-radius: 7px;
+            background: Theme.primary;
+            Rectangle { width: 2px; height: 14px; border-radius: 1px; background: Theme.on-primary; }
+        }
+    }
+    touch := TouchArea {
+        property <int> grabbed: -1;
+        property <bool> at-start: root.near(self.mouse-x, root.start-x);
+        property <bool> at-end: root.near(self.mouse-x, root.end-x);
+        enabled: root.view.ready;
+        mouse-cursor: grabbed >= 0 || at-start || at-end ? ew-resize : pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                if (at-start && at-end) {
+                    // Both ends are here: take the one you can pull away from the other.
+                    self.grabbed = self.mouse-x < (root.start-x + root.end-x) / 2 ? 0 : 1;
+                } else if (at-start || self.mouse-x < root.start-x) {
+                    self.grabbed = 0;
+                } else if (at-end || self.mouse-x > root.end-x) {
+                    self.grabbed = 1;
+                } else {
+                    root.play(root.time-at(self.mouse-x));
+                }
+                if (self.grabbed >= 0 && !at-start && !at-end) {
+                    root.trim(self.grabbed == 1, root.time-at(self.mouse-x));
+                }
+            } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                self.grabbed = -1;
+            }
+        }
+        moved => {
+            if (self.grabbed >= 0) { root.trim(self.grabbed == 1, root.time-at(self.mouse-x)); }
+        }
+    }
+}
+
+// One end of the part, with buttons for the last bit of precision.
+component Nudge inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> time;
+    callback by(float);
+    IconButton { icon: @image-url("icons/remove.svg"); label: root.label + " 0.1 seconds earlier"; clicked => { root.by(-0.1); } }
+    VerticalLayout {
+        width: 58px;
+        alignment: center;
+        Text { text: root.label; color: Theme.on-surface-variant; font-size: 11px; horizontal-alignment: center; }
+        Text { text: root.time; color: Theme.on-surface; font-size: 14px; font-weight: 600; horizontal-alignment: center; }
+    }
+    IconButton { icon: @image-url("icons/add.svg"); label: root.label + " 0.1 seconds later"; clicked => { root.by(0.1); } }
+}
+
 component SectionTitle inherits Text {
     color: Theme.primary;
     font-size: 13px;
@@ -406,7 +534,7 @@ export component AppWindow inherits Window {
     preferred-width: 1080px;
     preferred-height: 760px;
     min-width: 760px;
-    min-height: 520px;
+    min-height: 640px;
     background: Theme.surface;
     default-font-family: Theme.font;
 
@@ -455,24 +583,40 @@ export component AppWindow inherits Window {
     callback toggle-autostart();
     callback set-gain(int, float);
     callback save();
-    callback begin-edit(int) -> { name: string, gain: float };
-    callback finish-edit(int, string, float);
+
+    in property <EditView> edit;
+    in property <[TrackItem]> edit-tracks;
+    in property <[float]> edit-wave;
+    in property <float> edit-playhead: -1;
+    in property <bool> edit-playing;
+    in property <bool> edit-loading;
+    callback begin-edit(int) -> string;
+    callback finish-edit(string);
+    callback cancel-edit();
+    callback edit-gain(float);
+    callback edit-volume(int, float);
+    callback edit-mute(int);
+    callback edit-only(int);
+    callback edit-trim(bool, float);
+    callback edit-zoom();
+    callback edit-play(float);
+    callback edit-pause();
     callback remove(int);
 
     property <int> editing: -1;
-    property <float> editing-gain;
+    property <float> editing-gain: 1;
     property <bool> confirm-remove;
 
-    function open-editor(id: int) {
-        name-input.text = root.begin-edit(id).name;
-        root.editing-gain = root.begin-edit(id).gain;
+    public function open-editor(id: int) {
+        name-input.text = root.begin-edit(id);
+        root.editing-gain = root.edit.gain;
         root.confirm-remove = false;
         root.editing = id;
         name-input.focus();
         name-input.select-all();
     }
     function close-editor() {
-        root.finish-edit(root.editing, name-input.text, root.editing-gain);
+        root.finish-edit(name-input.text);
         root.editing = -1;
     }
 
@@ -583,7 +727,7 @@ export component AppWindow inherits Window {
                         horizontal-alignment: center;
                     }
                     Text {
-                        text: root.total == 0 ? "Add audio or video files and play them into any app that uses a mic." : "Try part of the name instead.";
+                        text: root.total == 0 ? "Add audio or video files. Only the sound of a video is kept." : "Try part of the name instead.";
                         color: Theme.on-surface-variant;
                         font-size: 14px;
                         horizontal-alignment: center;
@@ -815,12 +959,16 @@ export component AppWindow inherits Window {
         background: #00000099;
         TouchArea { clicked => { root.close-editor(); } }
         Rectangle {
-            width: 380px;
+            width: 660px;
             height: dialog.preferred-height;
             border-radius: 28px;
             background: Theme.container-high;
             TouchArea { }
             dialog := VerticalLayout {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: self.preferred-height;
                 padding: 24px;
                 spacing: 18px;
                 Text { text: "Edit sound"; color: Theme.on-surface; font-size: 22px; font-weight: 700; }
@@ -842,7 +990,97 @@ export component AppWindow inherits Window {
                         accepted => { root.close-editor(); }
                     }
                 }
-                Slider { label: "Volume of this sound"; maximum: 2; value <=> root.editing-gain; }
+                TrimBar {
+                    height: 112px;
+                    wave: root.edit-wave;
+                    view: root.edit;
+                    playhead: root.edit-playhead;
+                    trim(end, to) => { root.edit-trim(end, to); }
+                    play(from) => { root.edit-play(from); }
+                    if !root.edit.ready: Text { text: "Reading the sound…"; color: Theme.on-surface-variant; font-size: 13px; }
+                }
+                HorizontalLayout {
+                    Nudge { label: "Start"; time: root.edit.start-text; by(d) => { root.edit-trim(false, root.edit.start + d); } }
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 8px;
+                        Button {
+                            enabled: root.edit.ready;
+                            label: root.edit-loading ? "Loading…" : root.edit-playing ? "Stop" : "Play " + root.edit.length-text;
+                            icon: root.edit-playing ? @image-url("icons/stop.svg") : @image-url("icons/play.svg");
+                            fill: Theme.primary-container;
+                            text-color: Theme.on-primary-container;
+                            clicked => {
+                                if (root.edit-playing) { root.edit-pause(); } else { root.edit-play(root.edit.start); }
+                            }
+                        }
+                        Button {
+                            enabled: root.edit.ready;
+                            label: root.edit.zoomed ? "Show all" : "Zoom in";
+                            icon: @image-url("icons/search.svg");
+                            clicked => { root.edit-zoom(); }
+                        }
+                    }
+                    Nudge { label: "End"; time: root.edit.end-text; by(d) => { root.edit-trim(true, root.edit.end + d); } }
+                }
+                if root.edit-tracks.length > 1: Rectangle {
+                    // About two and a half rows show at the smallest window size, more in bigger ones.
+                    height: min(root.edit-tracks.length * 66px - 8px, max(140px, root.height - 520px));
+                    clip: true;
+                    list := Flickable {
+                        mouse-drag-pan-enabled: false;
+                        content-width: self.width;
+                        content-height: root.edit-tracks.length * 66px - 8px;
+                        for track[i] in root.edit-tracks: HorizontalLayout {
+                            y: i * 66px;
+                            width: list.width - (list.content-height > list.height ? 12px : 0px);
+                            height: 58px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    icon: track.muted ? @image-url("icons/volume_off.svg") : @image-url("icons/volume.svg");
+                                    tint: track.muted ? Theme.on-surface-variant : Theme.primary;
+                                    label: (track.muted ? "Unmute " : "Mute ") + track.name;
+                                    clicked => { root.edit-mute(i); }
+                                }
+                            }
+                            Slider {
+                                horizontal-stretch: 1;
+                                opacity: track.muted ? 0.45 : 1;
+                                label: track.name;
+                                maximum: 2;
+                                value <=> track.volume;
+                                changed(v) => { root.edit-volume(i, v); }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Chip {
+                                    width: 92px;
+                                    label: "Only this";
+                                    selected: track.alone;
+                                    background: track.alone ? Theme.primary : Theme.container-highest;
+                                    clicked => { root.edit-only(i); }
+                                }
+                            }
+                        }
+                    }
+                    if list.content-height > list.height: Rectangle {
+                        x: parent.width - 4px;
+                        width: 4px;
+                        border-radius: 2px;
+                        background: Theme.outline;
+                        height: list.height * (list.height / list.content-height);
+                        y: (list.height - self.height) * (-list.content-y / (list.content-height - list.height));
+                    }
+                }
+                Slider {
+                    label: root.edit-tracks.length > 1 ? "Whole sound" : "Volume of this sound";
+                    maximum: 2;
+                    value <=> root.editing-gain;
+                    changed(v) => { root.edit-gain(v); }
+                }
                 HorizontalLayout {
                     spacing: 8px;
                     Button {
@@ -859,6 +1097,15 @@ export component AppWindow inherits Window {
                         }
                     }
                     Rectangle { horizontal-stretch: 1; }
+                    Button {
+                        label: "Cancel";
+                        fill: transparent;
+                        text-color: Theme.primary;
+                        clicked => {
+                            root.cancel-edit();
+                            root.editing = -1;
+                        }
+                    }
                     Button {
                         label: "Done";
                         icon: @image-url("icons/check.svg");

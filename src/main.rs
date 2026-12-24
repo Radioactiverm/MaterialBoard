@@ -1,4 +1,5 @@
 mod dsp;
+mod editor;
 mod engine;
 mod hotkeys;
 mod store;
@@ -12,7 +13,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
@@ -21,9 +22,10 @@ use ksni::TrayMethods;
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use tokio::sync::mpsc::UnboundedSender;
 
-use engine::{Clip, Engine};
+use editor::Editor;
+use engine::{Clip, Engine, Preview};
 use hotkeys::HotkeyCmd;
-use store::{Config, Sound};
+use store::{Config, Edit, Sound};
 
 slint::include_modules!();
 
@@ -41,13 +43,26 @@ pub enum Msg {
     PlayNamed(String),
     Import(Vec<PathBuf>),
     Imported {
-        path: PathBuf,
-        clip: Result<Decoded>,
+        name: String,
+        new: Result<NewSound>,
+        /// Open the editor right away if there are tracks to choose from.
+        edit: bool,
     },
     Loaded {
         id: u32,
+        edit: Edit,
         clip: Result<Decoded>,
     },
+    Peaks {
+        id: u32,
+        peaks: Result<Vec<Vec<f32>>>,
+    },
+    Preview {
+        id: u32,
+        span: (f32, f32),
+        preview: Result<Arc<Preview>>,
+    },
+    Leveled(u32),
     Hotkeys(HashMap<String, String>),
     HotkeysFailed(String),
     Notice(String),
@@ -60,12 +75,41 @@ pub struct Decoded {
     wave: Vec<f32>,
 }
 
-fn decode(path: &Path) -> Result<Decoded> {
-    let samples = store::decode(path)?;
+/// Mixes the chosen part of a file down to one clip.
+fn decode(path: &Path, edit: &Edit) -> Result<Decoded> {
+    let tracks = store::decode_tracks(path, edit)?;
+    let (samples, level) = dsp::mix(&tracks, &edit.volumes());
     Ok(Decoded {
-        level: dsp::normalise_gain(&samples),
+        level,
         wave: store::waveform(&samples, WAVE_BARS),
         clip: Arc::new(samples),
+    })
+}
+
+/// A file on its way into the library: its sound is in our folder, under a passing name.
+pub struct NewSound {
+    file: PathBuf,
+    edit: Edit,
+    decoded: Decoded,
+    seconds: f32,
+}
+
+/// Takes the audio out of any audio or video file. The original is only read.
+fn import(path: &Path) -> Result<NewSound> {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let dir = store::sounds_dir();
+    fs::create_dir_all(&dir)?;
+    let file = dir.join(format!("new-{}.part", COUNT.fetch_add(1, Relaxed)));
+    let (edit, seconds) = store::probe(path)?;
+    store::extract(path, &file)?;
+    let decoded = decode(&file, &edit).inspect_err(|_| {
+        let _ = fs::remove_file(&file);
+    })?;
+    Ok(NewSound {
+        file,
+        edit,
+        decoded,
+        seconds,
     })
 }
 
@@ -85,7 +129,8 @@ struct App {
     mics: Vec<(String, String)>,
     model: Rc<VecModel<SoundItem>>,
     /// Removed clips, freed here once the audio thread has let go of them.
-    retired: Vec<Clip>,
+    retired: Vec<Arc<dyn std::any::Any + Send + Sync>>,
+    editor: Option<Editor>,
     hotkeys: UnboundedSender<HotkeyCmd>,
     runtime: tokio::runtime::Handle,
     theme_stamp: [Option<std::time::SystemTime>; 2],
@@ -126,6 +171,7 @@ impl App {
             }
             Msg::StopAll => {
                 self.engine.stop_all();
+                self.pause_preview();
                 self.playing.clear();
                 self.refresh_playing();
             }
@@ -152,20 +198,29 @@ impl App {
                 }
             }
             Msg::Import(paths) => {
+                let edit = paths.len() == 1;
                 thread::spawn(move || {
                     for path in paths {
-                        let clip = decode(&path);
-                        post(Msg::Imported { path, clip });
+                        let stem = path.file_stem().unwrap_or_default();
+                        let name = stem.to_string_lossy().replace('_', " ");
+                        post(Msg::Notice(format!("Adding \"{name}\"…")));
+                        let new = import(&path);
+                        post(Msg::Imported { name, new, edit });
                     }
                 });
             }
-            Msg::Imported { path, clip } => self.imported(&path, clip),
-            Msg::Loaded { id, clip } => {
-                if self.config.sounds.iter().any(|s| s.id == id) {
+            Msg::Imported { name, new, edit } => self.imported(name, new, edit),
+            Msg::Loaded { id, edit, clip } => {
+                // Skip it if the sound was edited again while this was being prepared.
+                let sounds = &self.config.sounds;
+                if sounds.iter().any(|s| s.id == id && s.edit == edit) {
                     self.clips.insert(id, clip);
                     self.rebuild();
                 }
             }
+            Msg::Peaks { id, peaks } => self.peaks_ready(id, peaks),
+            Msg::Preview { id, span, preview } => self.preview_ready(id, span, preview),
+            Msg::Leveled(id) => self.leveled(id),
             Msg::Hotkeys(map) => {
                 self.triggers.extend(map);
                 self.ui.set_hotkeys_on(true);
@@ -195,44 +250,66 @@ impl App {
         self.refresh_playing();
     }
 
-    fn imported(&mut self, path: &Path, clip: Result<Decoded>) {
-        let name = path
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .replace('_', " ");
-        let added = clip.and_then(|decoded| {
-            let id = self.config.next_id;
-            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("audio");
-            let file = format!("{id}.{ext}");
-            let dir = store::sounds_dir();
-            fs::create_dir_all(&dir)?;
-            fs::copy(path, dir.join(&file)).context("could not copy the file")?;
-            self.config.next_id += 1;
-            self.config.sounds.push(Sound {
-                id,
-                name: name.clone(),
-                file,
-                gain: 1.0,
-            });
-            self.clips.insert(id, Ok(decoded));
-            Ok(())
+    fn imported(&mut self, name: String, new: Result<NewSound>, edit: bool) {
+        let id = self.config.next_id;
+        let file = format!("{id}.mka");
+        let added = new.and_then(|new| {
+            fs::rename(&new.file, store::sounds_dir().join(&file))?;
+            Ok(new)
         });
-        match added {
-            Ok(()) => {
-                self.save();
-                self.rebuild();
-            }
-            Err(e) => self.notify(format!("\"{name}\" was not added: {e}")),
+        let new = match added {
+            Ok(new) => new,
+            Err(e) => return self.notify(format!("\"{name}\" was not added: {e}")),
+        };
+        let tracks = new.edit.tracks.len();
+        self.config.next_id += 1;
+        self.config.sounds.push(Sound {
+            id,
+            name: name.clone(),
+            file,
+            gain: 1.0,
+            edit: new.edit,
+        });
+        self.clips.insert(id, Ok(new.decoded));
+        self.save();
+        self.rebuild();
+        if edit && tracks > 1 && self.editor.is_none() && self.ui.window().is_visible() {
+            self.ui.set_notice("".into()); // it would cover the dialog's buttons
+            editor::open(&self.ui, id);
+        } else if new.seconds > store::MAX_SECONDS + 1.0 {
+            self.notify(format!(
+                "\"{name}\" is long, so its first 5 minutes play. Edit it to pick another part."
+            ));
+        } else {
+            self.notify(format!("Added \"{name}\"."));
         }
     }
 
-    fn remove(&mut self, id: u32) {
+    /// Stops a sound and lets go of its clip.
+    fn unload(&mut self, id: u32) {
         self.engine.stop(id);
         self.playing.remove(&id);
         if let Some(Ok(d)) = self.clips.remove(&id) {
             self.retired.push(d.clip);
         }
+    }
+
+    /// Prepares a sound again after its edit changed.
+    fn reload(&mut self, id: u32) {
+        self.unload(id);
+        if let Some(sound) = self.config.sounds.iter().find(|s| s.id == id) {
+            let path = store::sounds_dir().join(&sound.file);
+            let edit = sound.edit.clone();
+            thread::spawn(move || {
+                let clip = decode(&path, &edit);
+                post(Msg::Loaded { id, edit, clip });
+            });
+        }
+    }
+
+    fn remove(&mut self, id: u32) {
+        self.close_editor();
+        self.unload(id);
         if let Some(i) = self.config.sounds.iter().position(|s| s.id == id) {
             let sound = self.config.sounds.remove(i);
             // This is our own copy; the file you imported from is never touched.
@@ -444,6 +521,7 @@ impl App {
             return;
         }
         self.refresh_playing();
+        self.edit_tick();
     }
 
     fn follow_theme(&mut self) {
@@ -458,7 +536,7 @@ impl App {
 async fn pick_files() -> Result<Vec<PathBuf>> {
     use ashpd::desktop::file_chooser::{FileFilter, SelectedFiles};
     let picked = SelectedFiles::open_file()
-        .title("Add sounds")
+        .title("Add sounds from audio or video")
         .accept_label("Add")
         .multiple(true)
         .filter(
@@ -599,29 +677,7 @@ fn connect_callbacks(ui: &AppWindow) {
             a.dirty = true; // written by the next tick, not on every pixel of a drag
         });
     });
-    ui.on_begin_edit(|id| {
-        with_app(|a| {
-            a.config
-                .sounds
-                .iter()
-                .find(|s| s.id == id as u32)
-                .map(|s| (s.gain, s.name.as_str().into()))
-        })
-        .flatten()
-        .unwrap_or((1.0, "".into()))
-    });
-    ui.on_finish_edit(|id, name, gain| {
-        with_app(|a| {
-            if let Some(s) = a.config.sounds.iter_mut().find(|s| s.id == id as u32) {
-                if !name.trim().is_empty() {
-                    s.name = name.trim().into();
-                }
-                s.gain = gain;
-            }
-            a.save();
-            a.rebuild();
-        });
-    });
+    editor::connect(ui);
     ui.on_remove(|id| {
         with_app(|a| a.remove(id as u32));
     });
@@ -766,7 +822,7 @@ fn main() -> Result<()> {
     let to_load: Vec<_> = config
         .sounds
         .iter()
-        .map(|s| (s.id, store::sounds_dir().join(&s.file)))
+        .map(|s| (s.id, store::sounds_dir().join(&s.file), s.edit.clone()))
         .collect();
     let mut app = App {
         ui: ui.clone_strong(),
@@ -779,6 +835,7 @@ fn main() -> Result<()> {
         mics: vec![],
         model,
         retired: vec![],
+        editor: None,
         hotkeys,
         runtime: runtime.handle().clone(),
         theme_stamp: theme::stamp(),
@@ -795,11 +852,9 @@ fn main() -> Result<()> {
     APP.set(Some(app));
     serve(listener);
     thread::spawn(move || {
-        for (id, path) in to_load {
-            post(Msg::Loaded {
-                id,
-                clip: decode(&path),
-            });
+        for (id, path, edit) in to_load {
+            let clip = decode(&path, &edit);
+            post(Msg::Loaded { id, edit, clip });
         }
     });
 

@@ -3,6 +3,8 @@
 Soundboard and voice effects with its own virtual microphone, for Linux with PipeWire.
 
 - Pick **MaterialBoard Mic** as the input device in Discord, a game, OBS or a browser.
+- **Add sounds** takes audio and video files. Only the sound of a video is kept, with all of its audio tracks.
+- The pencil on a tile opens the editor: trim the start and end, set the volume of each track, or press **Only this** to hear one alone. Previews play in your headphones only, and nothing is cut from the file, so every edit can be undone.
 - **Find the right boost** listens to you talk for five seconds and sets the mic volume; the equaliser shapes it.
 - **Use as my default mic** sends the same voice to apps that record the system default, such as clip recorders.
 - Closing the window keeps the mic available; quit from the tray icon.
@@ -14,9 +16,10 @@ Soundboard and voice effects with its own virtual microphone, for Linux with Pip
 | `src/engine.rs` | PipeWire streams: real mic in, virtual mic out, your headphones |
 | `src/dsp.rs` | Equaliser, boost, limiter, voice effects, voice ducking |
 | `src/main.rs` | App state, command line, connects the interface to the engine |
+| `src/editor.rs` | The edit dialog: trimming, track volumes, preview |
 | `src/hotkeys.rs` | Global hotkeys through the desktop portal |
-| `src/store.rs` | Settings, sound library, decoding through ffmpeg |
+| `src/store.rs` | Settings, sound library, taking audio out of videos and decoding it through ffmpeg |
 | `src/theme.rs` | Colours from kde-material-you-colors |
 | `ui/app.slint` | The interface |
 
-Needs `ffmpeg` and `pactl`.
+Needs `ffmpeg` (with `ffprobe`) and `pactl`.

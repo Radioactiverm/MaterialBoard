@@ -19,8 +19,15 @@ One Rust process that creates a virtual PipeWire microphone (`materialboard_mic`
 
 1. **Real mic** is captured by `src/engine.rs`.
 2. **Voice chain** (`src/dsp.rs`): 5-band equaliser (Bass, Warmth, Body, Clarity, Air), boost of 0 to 30 dB, voice effect, limiter.
-3. **Sounds** are decoded with `ffmpeg` (`src/store.rs`) and mixed in.
+3. **Sounds** are decoded with `ffmpeg` (`src/store.rs`), mixed down to one clip when loaded, and mixed in.
 4. **Out**: the virtual mic for other apps, and a separate monitor stream for your own headphones.
+
+## Adding and editing sounds
+
+- Adding a file copies its audio tracks, without re-encoding, into `~/.local/share/materialboard/sounds/<id>.mka`. FLAC is the fallback for audio that cannot be copied. The video itself is not kept.
+- Trim points, track volumes and mutes are settings in `config.json`. The `.mka` always keeps everything, so edits can be undone.
+- One sound can be up to 5 minutes, from any part of a longer file.
+- While the editor (`src/editor.rs`) is open, the tracks play side by side so volumes change live. This preview goes only to the headphones, never to the virtual mic.
 
 ## Good to know
 
@@ -30,8 +37,9 @@ One Rust process that creates a virtual PipeWire microphone (`materialboard_mic`
 - It starts at login, hidden, from `~/.config/autostart/net.local.materialboard.desktop`.
 - Settings and the sound list: `~/.config/materialboard/config.json`.
 
-## Open idea
+## Open ideas
 
-`duck_gain` in `src/dsp.rs` has a `TODO(human)`: decide how much your voice drops while a sound plays.
+- `starts_muted` in `src/store.rs` has a `TODO(human)`: decide which tracks of a new video start switched off.
+- `duck_gain` in `src/dsp.rs` keeps your voice at full volume while a sound plays. It could lower it.
 
 
