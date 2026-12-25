@@ -62,12 +62,14 @@ On Arch you can also build the newest code with `makepkg -si` in `packaging/arch
 > [!WARNING]
 > The Windows version is new. It was built and tested on Linux with Wine, and nobody has confirmed it on a real Windows computer yet. Get it from the [test release](https://github.com/Radioactiverm/MaterialBoard/releases/tag/windows-test-1), and please [report](https://github.com/Radioactiverm/MaterialBoard/issues) what works and what doesn't.
 
-It is made for 64-bit Windows 10 and 11, and is a single `materialboard.exe` that needs no installer. Windows doesn't let an ordinary program create a microphone, so you need two more things. The app checks for both on the first start:
+It is made for 64-bit Windows 10 and 11. Download the file that ends in `-setup.exe` and open it: it installs MaterialBoard for you only, without an administrator, and adds it to the Start menu. To update, run a newer one. Uninstalling keeps your sounds and settings. If you'd rather not install anything, the other `.exe` is the program itself and runs from any folder.
+
+Windows doesn't let an ordinary program create a microphone, so you need two more things. The app checks for both on the first start:
 
 1. **[VB-CABLE](https://vb-audio.com/Cable/)**, a free virtual audio driver. Unpack it, run `VBCABLE_Setup_x64.exe` as administrator and restart the computer.
 2. **FFmpeg**, which reads your sound files. Run `winget install Gyan.FFmpeg` in Terminal.
 
-Then pick **CABLE Output** as the microphone in your apps. The program is not signed, so Windows may warn you the first time you open it.
+Then pick **CABLE Output** as the microphone in your apps. Neither the installer nor the program is signed, so Windows may warn you the first time you open them.
 
 ### Build it yourself
 

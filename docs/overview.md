@@ -69,6 +69,7 @@ Settings reach the audio thread through atomics, play and stop commands through 
 - **Never the cable as headphones.** Installing VB-CABLE often makes it the default output, which would send every sound to the others twice. The engine then takes the first real output.
 - **Sleep.** An open stream keeps a computer awake, so the headphones stream closes after three quiet seconds.
 - **Closing from outside.** Installers and `taskkill` close every window of a program, also the hidden one that wakes the interface. The shell window therefore quits the app itself, and ends the process if nothing happens for two seconds.
+- **Installer.** `packaging/windows.nsi` installs into `%LOCALAPPDATA%\Programs\MaterialBoard`. It finds a running app by the class of its hidden window, `MaterialBoardShell`, so keep that name. If the app doesn't quit within eight seconds, nothing is replaced. An existing entry for starting with Windows is moved to the installed program.
 - An app cannot change the default microphone on Windows, so the button opens the sound settings.
 
 ## Good to know

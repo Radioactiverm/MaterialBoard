@@ -24,7 +24,7 @@ The same checks run on Ubuntu, Fedora and Arch for every pull request. The tests
 
 ## The Windows version
 
-On Windows, `cargo build --release` is enough. To build it on Linux, install clang, lld, llvm and [cargo-xwin](https://github.com/rust-cross/cargo-xwin), then:
+On Windows, `cargo build --release` is enough. To build it on Linux, install clang, lld, llvm, [NSIS](https://nsis.sourceforge.io) and [cargo-xwin](https://github.com/rust-cross/cargo-xwin), then:
 
 ```bash
 rustup target add x86_64-pc-windows-msvc
@@ -32,7 +32,7 @@ cargo xwin clippy --release --all-targets --target x86_64-pc-windows-msvc
 packaging/windows.sh
 ```
 
-The download ends up in `dist/`. cargo-xwin fetches Microsoft's headers and libraries, and using it means accepting Microsoft's licence for them.
+The installer, the program alone and a zip end up in `dist/`. The installer is described in `packaging/windows.nsi`; `-setup.exe /S` installs without asking anything, and `/D=C:\Some folder` at the very end picks the folder. cargo-xwin fetches Microsoft's headers and libraries, and using it means accepting Microsoft's licence for them.
 
 Wine runs the program, but it cannot confirm everything: there, a program sees only its own audio sessions, so the app never notices that another one is recording (turn on "Keep the mic always on"), and devices that come or go while it runs are not seen.
 
