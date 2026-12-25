@@ -60,7 +60,7 @@ On Arch you can also build the newest code with `makepkg -si` in `packaging/arch
 ### Windows
 
 > [!WARNING]
-> The Windows version is new. It was built and tested on Linux with Wine, and nobody has confirmed it on a real Windows computer yet. There is no download: [build it](#build-it-yourself), and please [report](https://github.com/Radioactiverm/MaterialBoard/issues) what works and what doesn't.
+> The Windows version is new. It was built and tested on Linux with Wine, and nobody has confirmed it on a real Windows computer yet. Get it from the [test release](https://github.com/Radioactiverm/MaterialBoard/releases/tag/windows-test-1), and please [report](https://github.com/Radioactiverm/MaterialBoard/issues) what works and what doesn't.
 
 It is made for 64-bit Windows 10 and 11, and is a single `materialboard.exe` that needs no installer. Windows doesn't let an ordinary program create a microphone, so you need two more things. The app checks for both on the first start:
 
