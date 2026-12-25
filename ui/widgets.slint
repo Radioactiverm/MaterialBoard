@@ -458,11 +458,13 @@ export struct Problem {
     title: string,
     help: string,
     command: string,
+    link: string,
 }
 
 // Something missing on this system, with the command that installs it.
 export component ProblemCard inherits Rectangle {
     in property <Problem> problem;
+    callback open(string);
     height: box.preferred-height;
     border-radius: 16px;
     background: Theme.error-container;
@@ -496,7 +498,7 @@ export component ProblemCard inherits Rectangle {
                     color: Theme.on-surface;
                     selection-background-color: Theme.primary;
                     selection-foreground-color: Theme.on-primary;
-                    font-family: "monospace";
+                    font-family: Theme.mono;
                     font-size: 13px;
                     accessible-label: "Command to run in a terminal";
                 }
@@ -510,6 +512,10 @@ export component ProblemCard inherits Rectangle {
                 }
             }
         }
-        if root.problem.command == "": Text { text: "Install it with your system's package manager."; color: Theme.on-error-container; font-size: 13px; }
+        if root.problem.link != "": HorizontalLayout {
+            alignment: start;
+            Button { label: "Open the download page"; clicked => { root.open(root.problem.link); } }
+        }
+        if root.problem.command == "" && root.problem.link == "": Text { text: "Install it with your system's package manager."; color: Theme.on-error-container; font-size: 13px; }
     }
 }

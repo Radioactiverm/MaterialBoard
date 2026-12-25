@@ -86,12 +86,12 @@ export component Welcome inherits Rectangle {
                 Title { text: "Welcome to MaterialBoard"; }
                 if Prefs.problems.length == 0: VerticalLayout {
                     spacing: 16px;
-                    Point { icon: @image-url("icons/play.svg"); title: "Play sounds into any call or game"; text: "It adds a microphone to your computer that carries your voice and your sounds."; }
+                    Point { icon: @image-url("icons/play.svg"); title: "Play sounds into any call or game"; text: Prefs.windows ? "Other apps get one microphone that carries your voice and your sounds." : "It adds a microphone to your computer that carries your voice and your sounds."; }
                     Point { icon: @image-url("icons/mic.svg"); title: "Sound better"; text: "Boost a quiet mic, shape it with an equaliser, or change your voice."; }
                     Point { icon: @image-url("icons/edit.svg"); title: "Bring your own clips"; text: "Add audio or video, trim it, and set the volume of every track in it."; }
                 }
-                if Prefs.problems.length > 0: Body { text: "Something is missing on this computer. Run this in a terminal; the message goes away by itself once it is there."; }
-                for problem in Prefs.problems: ProblemCard { problem: problem; }
+                if Prefs.problems.length > 0: Body { text: "Something is missing on this computer. Each message goes away by itself once it is there."; }
+                for problem in Prefs.problems: ProblemCard { problem: problem; open(url) => { Prefs.open-link(url); } }
             }
 
             if root.step == 1: VerticalLayout {
@@ -140,7 +140,7 @@ export component Welcome inherits Rectangle {
                         VerticalLayout {
                             alignment: center;
                             horizontal-stretch: 1;
-                            Text { text: "MaterialBoard Mic"; color: root.in-use ? Theme.on-primary-container : Theme.on-surface; font-size: 17px; font-weight: 700; }
+                            Text { text: Prefs.mic-name; color: root.in-use ? Theme.on-primary-container : Theme.on-surface; font-size: 17px; font-weight: 700; }
                             Text {
                                 text: root.in-use ? "It works: an app is listening" : "No app is listening yet. You can do this later.";
                                 color: root.in-use ? Theme.on-primary-container : Theme.on-surface-variant;
@@ -149,7 +149,11 @@ export component Welcome inherits Rectangle {
                         }
                     }
                 }
-                Switch {
+                if Prefs.windows: HorizontalLayout {
+                    alignment: start;
+                    Button { label: "Choose it for all apps in Windows"; clicked => { root.toggle-default-mic(); } }
+                }
+                if !Prefs.windows: Switch {
                     label: "Use it as my default mic";
                     hint: "Apps set to the default microphone then use it without asking";
                     checked: root.default-mic;

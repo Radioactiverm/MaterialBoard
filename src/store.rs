@@ -1,5 +1,6 @@
 //! The sound library on disk, and reading audio and video files through ffmpeg.
 
+use std::collections::BTreeMap;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -8,7 +9,7 @@ use std::{env, fs, io, thread};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::dsp;
+use crate::{dsp, os};
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Sound {
@@ -104,12 +105,17 @@ pub struct Config {
     pub monitor_gain: f32,
     pub effect: u32,
     pub hotkeys: bool,
+    /// The keys of each hotkey on Windows. On Linux the desktop keeps them.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub keys: BTreeMap<String, (u32, u32)>,
     pub again: Again,
     pub one_at_a_time: bool,
     pub sort_by_name: bool,
     /// How much quieter your voice gets while a sound plays, 0.0 (not at all) to 1.0.
     pub duck: f32,
     pub keep_running: bool,
+    /// Windows only: feed the cable even when no app seems to listen.
+    pub always_on: bool,
     pub mode: Mode,
     /// "#rrggbb" to build the colours from. None follows the desktop.
     pub colour: Option<String>,
@@ -131,11 +137,13 @@ impl Default for Config {
             monitor_gain: 0.5,
             effect: 0,
             hotkeys: false,
+            keys: BTreeMap::new(),
             again: Again::default(),
             one_at_a_time: false,
             sort_by_name: false,
             duck: 0.0,
             keep_running: true,
+            always_on: false,
             mode: Mode::default(),
             colour: None,
             welcomed: false,
@@ -143,22 +151,37 @@ impl Default for Config {
     }
 }
 
-pub fn home() -> PathBuf {
-    env::var_os("HOME").map(PathBuf::from).expect("HOME is set")
-}
+#[cfg(unix)]
+const HOME: &str = "HOME";
+#[cfg(windows)]
+const HOME: &str = "USERPROFILE";
+/// Where settings, sounds and passing files belong: a variable, and its usual place at home.
+#[cfg(unix)]
+const DIRS: [(&str, &str); 3] = [
+    ("XDG_CONFIG_HOME", ".config"),
+    ("XDG_DATA_HOME", ".local/share"),
+    ("XDG_CACHE_HOME", ".cache"),
+];
+#[cfg(windows)]
+const DIRS: [(&str, &str); 3] = [
+    ("APPDATA", "AppData/Roaming"),
+    ("APPDATA", "AppData/Roaming"),
+    ("LOCALAPPDATA", "AppData/Local"),
+];
 
-fn base(var: &str, fallback: &str) -> PathBuf {
+fn base((var, fallback): (&str, &str)) -> PathBuf {
+    let home = || PathBuf::from(env::var_os(HOME).expect("you have a home folder"));
     env::var_os(var)
         .filter(|v| !v.is_empty())
         .map_or_else(|| home().join(fallback), PathBuf::from)
 }
 
 pub fn config_dir() -> PathBuf {
-    base("XDG_CONFIG_HOME", ".config")
+    base(DIRS[0])
 }
 
 pub fn cache_dir() -> PathBuf {
-    base("XDG_CACHE_HOME", ".cache").join("materialboard")
+    base(DIRS[2]).join("materialboard")
 }
 
 fn config_file() -> PathBuf {
@@ -166,7 +189,7 @@ fn config_file() -> PathBuf {
 }
 
 pub fn sounds_dir() -> PathBuf {
-    base("XDG_DATA_HOME", ".local/share").join("materialboard/sounds")
+    base(DIRS[1]).join("materialboard/sounds")
 }
 
 impl Config {
@@ -256,7 +279,7 @@ pub fn probe(path: &Path) -> Result<(Edit, f32)> {
         #[serde(default)]
         duration: String,
     }
-    let json = run(Command::new("ffprobe")
+    let json = run(os::command("ffprobe")
         .args(["-v", "error", "-select_streams", "a", "-of", "json"])
         .args(["-show_entries", "format=duration:stream=index:stream_tags"])
         .arg(path))?;
@@ -307,7 +330,7 @@ fn track_name(index: usize, title: &str, handler: &str, language: &str) -> Strin
 pub fn extract(from: &Path, to: &Path) -> Result<()> {
     let tracks = probe(from)?.0.tracks.len();
     let convert = |codec: &str| -> Result<()> {
-        run(Command::new("ffmpeg")
+        run(os::command("ffmpeg")
             .args(["-nostdin", "-v", "error", "-y", "-i"])
             .arg(from)
             .args(["-map", "0:a", "-map_metadata", "-1", "-map_chapters", "-1"])
@@ -331,7 +354,7 @@ pub fn extract(from: &Path, to: &Path) -> Result<()> {
 /// ffmpeg reading one track from `start`. Silence is added where a track starts late or
 /// has holes, so tracks stay in step with each other.
 fn track_reader(path: &Path, track: usize, start: f32, rate: usize) -> Command {
-    let mut c = Command::new("ffmpeg");
+    let mut c = os::command("ffmpeg");
     c.args([
         "-nostdin",
         "-v",
@@ -475,7 +498,7 @@ mod tests {
     /// A video with a 440 Hz track, and a 2 kHz track that only starts after a second.
     fn test_video(dir: &Path, container: &str, codec: &str) -> PathBuf {
         let path = dir.join(format!("video-{codec}.{container}"));
-        run(Command::new("ffmpeg")
+        run(os::command("ffmpeg")
             .args(["-nostdin", "-v", "error", "-y"])
             .args(["-f", "lavfi", "-i", "color=size=64x64:rate=10:duration=3"])
             .args(["-f", "lavfi", "-i", "sine=440:duration=3"])
@@ -512,7 +535,7 @@ mod tests {
             assert_eq!(edit.tracks.len(), 2, "{codec}");
             assert!((seconds - 3.0).abs() < 0.1, "{codec}: {seconds}");
             extract(&video, &audio).unwrap();
-            let kinds = run(Command::new("ffprobe")
+            let kinds = run(os::command("ffprobe")
                 .args([
                     "-v",
                     "error",

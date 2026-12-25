@@ -3,8 +3,9 @@ import { Icon, Pressable, IconButton, Button, Chip, Slider, BandSlider, Switch, 
 import { Tile, TrimBar, Nudge, SoundItem, TrackItem, EditView, OnlineItem } from "sounds.slint";
 import { Prefs, Setting, Place, SettingsDialog } from "settings.slint";
 import { Welcome } from "welcome.slint";
+import { Keys, KeysDialog, KeysDialogRow } from "keys.slint";
 
-export { Theme, Prefs, Setting, Place, Problem }
+export { Theme, Keys, KeysDialogRow, Prefs, Setting, Place, Problem }
 
 export component AppWindow inherits Window {
     title: "MaterialBoard";
@@ -205,7 +206,7 @@ export component AppWindow inherits Window {
                         clicked => { root.settings = true; }
                     }
                 }
-                for problem in root.welcoming ? [] : Prefs.problems: ProblemCard { problem: problem; }
+                for problem in root.welcoming ? [] : Prefs.problems: ProblemCard { problem: problem; open(url) => { Prefs.open-link(url); } }
                 Rectangle {
                     vertical-stretch: 1;
                     clip: true;
@@ -319,9 +320,9 @@ export component AppWindow inherits Window {
                                 horizontal-stretch: 1;
                                 alignment: center;
                                 spacing: 2px;
-                                Text { text: "MaterialBoard Mic"; color: Theme.on-surface; font-size: 18px; font-weight: 700; }
+                                Text { text: Prefs.mic-name; color: Theme.on-surface; font-size: 18px; font-weight: 700; }
                                 Text {
-                                    text: root.failed ? "Waiting for PipeWire…" : root.in-use ? "An app is listening" : "Ready, nobody is listening";
+                                    text: root.failed ? (Prefs.windows ? "VB-CABLE is missing" : "Waiting for PipeWire…") : Prefs.always-on ? "Always on" : root.in-use ? "An app is listening" : "Ready, nobody is listening";
                                     color: root.failed ? Theme.error : root.in-use ? Theme.primary : Theme.on-surface-variant;
                                     font-size: 13px;
                                 }
@@ -356,7 +357,11 @@ export component AppWindow inherits Window {
                             text-color: root.measuring > 0 ? Theme.on-primary : Theme.on-secondary-container;
                             clicked => { root.find-boost(); }
                         }
-                        Switch {
+                        if Prefs.windows: Button {
+                            label: "Default mic in Windows";
+                            clicked => { root.toggle-default-mic(); }
+                        }
+                        if !Prefs.windows: Switch {
                             label: "Use as my default mic";
                             hint: "Clips and calls get this voice too";
                             checked: root.default-mic;
@@ -748,6 +753,7 @@ export component AppWindow inherits Window {
             get-key => { root.online-get-key(); }
             introduce => { root.settings = false; root.welcoming = true; }
         }
+        if Keys.open: KeysDialog { }
         if root.welcoming: Welcome {
             logo: root.icon;
             mics: root.mics;

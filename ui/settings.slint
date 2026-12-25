@@ -3,12 +3,17 @@
 import { Theme, Motion } from "theme.slint";
 import { Icon, Pressable, Button, Slider, Switch, SectionTitle, Choice, ScrollHint, Problem } from "widgets.slint";
 
-export enum Setting { autostart, keep-running, one-at-a-time, sort-by-name }
+export enum Setting { autostart, keep-running, always-on, one-at-a-time, sort-by-name }
 export enum Place { sounds, source, issues, licence }
 
 export global Prefs {
     in property <string> version;
     in property <[Problem]> problems;
+    /// Windows has no way to make a microphone or to change the default one from an app,
+    /// and leaves the choice of hotkeys to us.
+    in property <bool> windows;
+    /// What the microphone is called in other apps.
+    in property <string> mic-name;
 
     in property <int> mode;
     /// 0 follows the desktop, the rest are `colours`.
@@ -20,6 +25,7 @@ export global Prefs {
     in property <float> duck;
     in property <bool> autostart;
     in property <bool> keep-running;
+    in property <bool> always-on;
 
     callback set-mode(int);
     callback set-colour(int);
@@ -27,6 +33,7 @@ export global Prefs {
     callback set-duck(float);
     callback flip(Setting);
     callback open(Place);
+    callback open-link(string);
     callback forget-key();
 }
 
@@ -172,16 +179,22 @@ export component SettingsDialog inherits Rectangle {
                             }
                             Switch {
                                 label: "Keep running when I close the window";
-                                hint: "Open it again from the tray or the app menu";
+                                hint: Prefs.windows ? "Open it again from its icon near the clock" : "Open it again from the tray or the app menu";
                                 checked: Prefs.keep-running;
                                 clicked => { Prefs.flip(Setting.keep-running); }
+                            }
+                            if Prefs.windows: Switch {
+                                label: "Keep the mic always on";
+                                hint: "Only needed if an app that uses CABLE Output hears nothing";
+                                checked: Prefs.always-on;
+                                clicked => { Prefs.flip(Setting.always-on); }
                             }
                         }
 
                         Group {
                             title: "Hotkeys";
                             Text {
-                                text: "Play sounds from inside a game. Your desktop asks which keys to use and keeps them in its own settings.";
+                                text: Prefs.windows ? "Play sounds from inside a game, with any keys you like." : "Play sounds from inside a game. Your desktop asks which keys to use and keeps them in its own settings.";
                                 color: Theme.on-surface-variant;
                                 font-size: 13px;
                                 wrap: word-wrap;
@@ -230,7 +243,7 @@ export component SettingsDialog inherits Rectangle {
                         Group {
                             title: "About";
                             Text {
-                                text: "MaterialBoard " + Prefs.version + ", built in Rust\nFree software under the GNU GPL, version 3 or later. It comes with no warranty. Made with Slint, PipeWire and FFmpeg.";
+                                text: "MaterialBoard " + Prefs.version + ", built in Rust\nFree software under the GNU GPL, version 3 or later. It comes with no warranty. Made with Slint" + (Prefs.windows ? "" : ", PipeWire") + " and FFmpeg.";
                                 color: Theme.on-surface-variant;
                                 font-size: 13px;
                                 wrap: word-wrap;

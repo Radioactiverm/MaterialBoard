@@ -1,10 +1,12 @@
 //! The settings screen and the first-run introduction.
 
+use std::sync::atomic::Ordering::Relaxed;
+
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::store::{Again, Mode};
 use crate::system::Problem;
-use crate::{App, AppWindow, Place, Prefs, Setting, store, system, theme, web, with_app};
+use crate::{App, AppWindow, Place, Prefs, Setting, os, store, theme, web, with_app};
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
@@ -18,7 +20,8 @@ impl App {
         p.set_sort_by_name(c.sort_by_name);
         p.set_duck(c.duck);
         p.set_keep_running(c.keep_running);
-        p.set_autostart(system::autostart_enabled());
+        p.set_always_on(c.always_on);
+        p.set_autostart(os::autostart_enabled());
     }
 
     fn change_prefs(&mut self, change: impl FnOnce(&mut App)) {
@@ -30,11 +33,15 @@ impl App {
     fn flip(&mut self, setting: Setting) {
         self.change_prefs(|a| match setting {
             Setting::Autostart => {
-                if let Err(e) = system::set_autostart(!system::autostart_enabled()) {
+                if let Err(e) = os::set_autostart(!os::autostart_enabled()) {
                     a.notify(format!("Start at login was not changed: {e}"));
                 }
             }
             Setting::KeepRunning => a.config.keep_running = !a.config.keep_running,
+            Setting::AlwaysOn => {
+                a.config.always_on = !a.config.always_on;
+                a.engine.shared.always_on.store(a.config.always_on, Relaxed);
+            }
             Setting::OneAtATime => a.config.one_at_a_time = !a.config.one_at_a_time,
             Setting::SortByName => {
                 a.config.sort_by_name = !a.config.sort_by_name;
@@ -54,14 +61,14 @@ impl App {
             Place::Issues => format!("{REPOSITORY}/issues"),
             Place::Licence => format!("{REPOSITORY}/blob/main/LICENSE"),
         };
-        if let Err(e) = web::open_in_browser(&target) {
+        if let Err(e) = os::open(&target) {
             self.notify(e.to_string());
         }
     }
 
     /// Looks again for what the app needs, so a message goes away once it is installed.
     pub fn check_system(&mut self) {
-        let now = system::problems();
+        let now = os::problems();
         if now == self.problems {
             return;
         }
@@ -79,6 +86,7 @@ impl App {
             title: p.title.into(),
             help: p.help.into(),
             command: p.command.clone().unwrap_or_default().into(),
+            link: p.link.unwrap_or_default().into(),
         });
         let shown = ModelRc::new(VecModel::from_iter(shown));
         self.ui.global::<Prefs>().set_problems(shown);
@@ -97,6 +105,8 @@ fn preset(colour: Option<&str>) -> i32 {
 pub fn connect(ui: &AppWindow) {
     let p = ui.global::<Prefs>();
     p.set_version(env!("CARGO_PKG_VERSION").into());
+    p.set_windows(cfg!(windows));
+    p.set_mic_name(os::MIC_LABEL.into());
     let colours = theme::PRESETS.map(|(name, rgb)| (theme::colour(rgb), name.into()));
     p.set_colours(ModelRc::new(VecModel::from(colours.to_vec())));
     p.on_set_mode(|i| {
@@ -138,6 +148,13 @@ pub fn connect(ui: &AppWindow) {
     });
     p.on_open(|place| {
         with_app(|a| a.open_place(place));
+    });
+    p.on_open_link(|url| {
+        with_app(|a| {
+            if let Err(e) = os::open(&url) {
+                a.notify(e.to_string());
+            }
+        });
     });
     p.on_forget_key(|| {
         with_app(|a| match web::forget_key() {

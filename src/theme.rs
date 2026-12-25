@@ -1,19 +1,13 @@
 //! Material 3 colours. They follow the desktop, or a colour picked in the settings.
 
-use std::path::PathBuf;
-use std::time::SystemTime;
-use std::{env, fs};
-
-use ashpd::desktop::settings::{ColorScheme, Settings};
-use futures_util::StreamExt;
 use material_colors::color::Rgb;
 use material_colors::dynamic_color::{DynamicScheme, Variant};
 use material_colors::scheme::Scheme;
 use serde_json::Value;
 use slint::{Color, ComponentHandle};
 
-use crate::store::{Mode, config_dir};
-use crate::{AppWindow, Msg, Theme, post};
+use crate::store::Mode;
+use crate::{AppWindow, Theme, os};
 
 /// Colours offered in the settings.
 pub const PRESETS: [(&str, u32); 6] = [
@@ -30,66 +24,6 @@ pub const PRESETS: [(&str, u32); 6] = [
 pub struct Desktop {
     pub dark: Option<bool>,
     pub accent: Option<u32>,
-}
-
-/// Reports the desktop's light/dark choice and accent colour, now and on every change.
-pub async fn watch() {
-    if let Err(e) = follow().await {
-        eprintln!("the desktop does not share its colours: {e}");
-    }
-}
-
-async fn follow() -> ashpd::Result<()> {
-    let dark = |s| match s {
-        ColorScheme::PreferDark => Some(true),
-        ColorScheme::PreferLight => Some(false),
-        ColorScheme::NoPreference => None,
-    };
-    let accent = |c: ashpd::desktop::Color| pack([c.red(), c.green(), c.blue()]);
-    let settings = Settings::new().await?;
-    let mut schemes = std::pin::pin!(settings.receive_color_scheme_changed().await?);
-    let mut accents = std::pin::pin!(settings.receive_accent_color_changed().await?);
-    let mut now = Desktop {
-        dark: settings.color_scheme().await.ok().and_then(dark),
-        accent: settings.accent_color().await.ok().and_then(accent),
-    };
-    loop {
-        post(Msg::Desktop(now));
-        tokio::select! {
-            Some(s) = schemes.next() => now.dark = dark(s),
-            Some(c) = accents.next() => now.accent = accent(c),
-            else => return Ok(()),
-        }
-    }
-}
-
-/// The portal sends numbers outside 0..=1 when no accent colour is set.
-fn pack(rgb: [f64; 3]) -> Option<u32> {
-    rgb.iter().try_fold(0, |all, c| {
-        (0.0..=1.0)
-            .contains(c)
-            .then(|| all << 8 | (c * 255.0).round() as u32)
-    })
-}
-
-/// Written by kde-material-you-colors, which builds a whole palette from the wallpaper.
-fn palette_file() -> PathBuf {
-    let user = env::var("USER").unwrap_or_default();
-    PathBuf::from(format!("/tmp/kde-material-you-colors-{user}.json"))
-}
-
-fn kde_setting(key: &str) -> Option<String> {
-    let text = fs::read_to_string(config_dir().join("kdeglobals")).ok()?;
-    let prefix = format!("{key}=");
-    text.lines()
-        .find_map(|l| l.strip_prefix(&prefix))
-        .map(str::to_owned)
-}
-
-/// Changes whenever the wallpaper or the light/dark scheme does.
-pub fn stamp() -> [Option<SystemTime>; 2] {
-    [palette_file(), config_dir().join("kdeglobals")]
-        .map(|p| fs::metadata(p).and_then(|m| m.modified()).ok())
 }
 
 pub fn parse_hex(s: &str) -> Option<u32> {
@@ -144,29 +78,24 @@ fn is_dark(mode: Mode, desktop: Desktop) -> bool {
     match mode {
         Mode::Light => false,
         Mode::Dark => true,
-        Mode::System => desktop.dark.unwrap_or_else(|| {
-            !kde_setting("ColorScheme").is_some_and(|s| s.to_lowercase().contains("light"))
-        }),
+        Mode::System => desktop.dark.unwrap_or_else(os::seems_dark),
     }
 }
 
 pub fn apply(ui: &AppWindow, mode: Mode, picked: Option<&str>, desktop: Desktop) {
     let t = ui.global::<Theme>();
-    if let Some(font) = kde_setting("font")
-        .as_deref()
-        .and_then(|f| f.split(',').next())
-    {
+    if let Some(font) = os::font() {
         t.set_font(font.into());
     }
+    t.set_mono(os::MONO_FONT.into());
     let dark = is_dark(mode, desktop);
     let picked = picked.and_then(parse_hex);
     let seed = picked.or(desktop.accent).unwrap_or(PRESETS[0].1);
     apply_scheme(&t, &scheme(seed, dark));
     if picked.is_none()
-        && let Ok(json) = fs::read(palette_file())
-        && let Ok(json) = serde_json::from_slice::<Value>(&json)
+        && let Some(palette) = os::palette(dark)
     {
-        apply_json(&t, &json["schemes"][if dark { "dark" } else { "light" }]);
+        apply_json(&t, &palette);
     }
 }
 
@@ -179,8 +108,6 @@ mod tests {
         assert_eq!(parse_hex("#6750a4"), Some(0x6750a4));
         assert_eq!(parse_hex("6750a4"), None);
         assert_eq!(parse_hex("#67é0a"), None);
-        assert_eq!(pack([1.0, 0.0, 0.5]), Some(0xff0080));
-        assert_eq!(pack([-1.0, -1.0, -1.0]), None);
     }
 
     #[test]

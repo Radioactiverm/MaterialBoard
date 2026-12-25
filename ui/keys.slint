@@ -1,0 +1,109 @@
+// Choosing hotkeys, for systems that leave that to the app. See windows/keys.rs.
+
+import { Theme } from "theme.slint";
+import { IconButton, Button, ScrollHint } from "widgets.slint";
+
+export struct KeysDialogRow { name: string, keys: string }
+
+export global Keys {
+    in property <bool> open;
+    /// What each row does, and its keys as text. No keys is "".
+    in property <[KeysDialogRow]> rows;
+    /// The row waiting for keys to be pressed, or -1.
+    in property <int> waiting: -1;
+    /// Why the last keys were not taken.
+    in property <string> problem;
+    callback choose(int);
+    callback clear(int);
+    callback close();
+}
+
+export component KeysDialog inherits Rectangle {
+    background: #00000099;
+    TouchArea { clicked => { Keys.close(); } }
+    Rectangle {
+        width: 520px;
+        height: min(640px, root.height - 64px, head.preferred-height + list.preferred-height);
+        border-radius: 28px;
+        background: Theme.container-high;
+        clip: true;
+        accessible-role: groupbox;
+        accessible-label: "Hotkeys";
+        TouchArea { }
+        head := VerticalLayout {
+            y: 0;
+            height: self.preferred-height;
+            padding-top: 20px;
+            HorizontalLayout {
+                padding-left: 24px;
+                padding-right: 16px;
+                Text { text: "Hotkeys"; color: Theme.on-surface; font-size: 22px; font-weight: 700; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                Button { label: "Done"; fill: transparent; text-color: Theme.primary; clicked => { Keys.close(); } }
+            }
+            HorizontalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+                padding-bottom: 12px;
+                Text {
+                    text: Keys.problem != "" ? Keys.problem : "They work everywhere, also inside games.";
+                    color: Keys.problem != "" ? Theme.error : Theme.on-surface-variant;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        Rectangle {
+            y: head.height;
+            height: parent.height - head.height;
+            clip: true;
+            page := Flickable {
+                mouse-drag-pan-enabled: false;
+                content-width: self.width;
+                content-height: list.preferred-height;
+                list := VerticalLayout {
+                    y: 0;
+                    width: page.width;
+                    height: self.preferred-height;
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    padding-bottom: 24px;
+                    spacing: 8px;
+                    for row[i] in Keys.rows: Rectangle {
+                        height: 60px;
+                        border-radius: 16px;
+                        background: Theme.container-low;
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 10px;
+                            spacing: 8px;
+                            Text { text: row.name; color: Theme.on-surface; font-size: 14px; font-weight: 500; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                            VerticalLayout {
+                                alignment: center;
+                                Button {
+                                    label: Keys.waiting == i ? "Press the keys…" : row.keys != "" ? row.keys : "Set";
+                                    fill: Keys.waiting == i ? Theme.primary : Theme.secondary-container;
+                                    text-color: Keys.waiting == i ? Theme.on-primary : Theme.on-secondary-container;
+                                    clicked => { Keys.choose(i); }
+                                }
+                            }
+                            if row.keys != "": VerticalLayout {
+                                alignment: center;
+                                IconButton { icon: @image-url("icons/remove.svg"); label: "Remove the hotkey of " + row.name; clicked => { Keys.clear(i); } }
+                            }
+                        }
+                    }
+                }
+            }
+            if page.content-height > page.height: ScrollHint { x: parent.width - 6px; content: page.content-height; view: page.height; offset: page.content-y; }
+        }
+    }
+    // Keys being chosen must not also press the buttons in this window.
+    if Keys.waiting >= 0: FocusScope {
+        width: 0;
+        height: 0;
+        init => { self.focus(); }
+        key-pressed(_) => { accept }
+        key-released(_) => { accept }
+    }
+}

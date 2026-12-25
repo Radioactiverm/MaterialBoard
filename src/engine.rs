@@ -1,30 +1,19 @@
-//! PipeWire side: one capture stream (your real mic), one stream that *is* the virtual
-//! mic, and one playback stream so you hear the sounds yourself.
+//! The audio engine: your real mic comes in, the virtual mic and your headphones go out.
+//! What connects these three to the system lives in `os::audio`.
 //!
-//! The `process` callbacks run on a real-time thread: no locks, no allocation, no I/O.
+//! Everything in `Parts` runs on real-time threads: no locks, no allocation, no I/O.
 //! They talk to the rest of the app only through atomics and lock-free ring buffers.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
-use std::thread;
 use std::time::{Duration, Instant};
 
-use pipewire as pw;
-use pw::properties::properties;
-use pw::spa::{self, pod::Pod};
-use pw::stream::{Stream, StreamBox, StreamFlags, StreamRc};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::dsp::{self, Effect, MicTone, RATE, VoiceFx};
+use crate::os;
 use crate::store::MAX_TRACKS;
 
-pub const NODE_NAME: &str = "materialboard_mic";
-pub const NODE_LABEL: &str = "MaterialBoard Mic";
-
-const FRAME: usize = 2 * size_of::<f32>();
 const MAX_VOICES: usize = 32;
 /// Voice audio waiting in a ring beyond this is dropped, so latency cannot creep up.
 const MAX_BACKLOG: usize = RATE / 25; // 40 ms
@@ -61,6 +50,8 @@ pub struct Shared {
     pub measuring: AtomicBool,
     /// True while at least one app is recording from the virtual mic.
     pub in_use: AtomicBool,
+    /// Windows only: act as if an app were always recording.
+    pub always_on: AtomicBool,
     pub failed: AtomicBool,
     /// How much quieter your voice gets while a sound plays, 0.0 to 1.0.
     pub duck: AtomicF32,
@@ -81,12 +72,13 @@ impl Shared {
             mic_level: AtomicF32::new(0.0),
             measuring: AtomicBool::new(false),
             in_use: AtomicBool::new(false),
+            always_on: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             duck: AtomicF32::new(0.0),
         }
     }
     /// The real mic is only open while something needs it.
-    fn needs_mic(&self) -> bool {
+    pub fn needs_mic(&self) -> bool {
         self.in_use.load(Relaxed) || self.hear_self.load(Relaxed) || self.measuring.load(Relaxed)
     }
 }
@@ -142,54 +134,67 @@ enum Cmd {
     StopAll,
 }
 
-enum Control {
+/// What the system side needs to know about.
+pub enum Control {
     Mic(Option<String>),
     MicNeedChanged,
+    /// There is something to play, in case an output fell asleep.
+    Sound,
 }
 
 pub struct Engine {
     pub shared: Arc<Shared>,
     to_mic: Producer<Cmd>,
     to_monitor: Producer<Cmd>,
-    control: pw::channel::Sender<Control>,
-    thread: thread::JoinHandle<()>,
+    audio: os::audio::Audio,
 }
 
 impl Engine {
-    /// Runs until PipeWire goes away; `shared` then says so, and a new one can be started.
+    /// Runs until the sound system goes away; `shared` then says so, and a new one can be started.
     pub fn start(shared: Arc<Shared>, mic: Option<String>) -> Engine {
         let (to_mic, mic_cmds) = RingBuffer::new(64);
         let (to_monitor, monitor_cmds) = RingBuffer::new(64);
-        let (control, control_rx) = pw::channel::channel();
-        let s = shared.clone();
-        let thread = thread::Builder::new()
-            .name("pipewire".into())
-            .spawn(move || {
-                if let Err(e) = run(s.clone(), mic, mic_cmds, monitor_cmds, control_rx) {
-                    eprintln!("audio engine stopped: {e}");
-                }
-                s.failed.store(true, Relaxed);
-                s.in_use.store(false, Relaxed);
-                s.voice_peak.set(0.0);
-            })
-            .expect("spawn audio thread");
+        let (voice_tx, voice_rx) = RingBuffer::new(RATE / 2);
+        let (self_tx, self_rx) = RingBuffer::new(RATE / 2);
+        let parts = Parts {
+            voice: VoiceIn {
+                shared: shared.clone(),
+                fx: VoiceFx::new(),
+                tone: MicTone::new(),
+                energy: 0.0,
+                to_mic: voice_tx,
+                to_self: self_tx,
+            },
+            mic: MicOut {
+                shared: shared.clone(),
+                mixer: Mixer::new(mic_cmds),
+                voice: voice_rx,
+                duck: 1.0,
+                level: 0.0,
+            },
+            monitor: MonitorOut {
+                shared: shared.clone(),
+                mixer: Mixer::new(monitor_cmds),
+                voice: self_rx,
+            },
+        };
         Engine {
+            audio: os::audio::Audio::start(shared.clone(), parts, mic),
             shared,
             to_mic,
             to_monitor,
-            control,
-            thread,
         }
     }
 
     pub fn stopped(&self) -> bool {
-        self.thread.is_finished()
+        self.audio.stopped()
     }
 
     fn send(&mut self, cmd: Cmd) {
         // A full queue means 64 unplayed commands: dropping one is the right outcome.
         let _ = self.to_mic.push(cmd.clone());
         let _ = self.to_monitor.push(cmd);
+        self.audio.send(Control::Sound);
     }
     pub fn play(&mut self, id: u32, clip: Clip, gain: f32, overlap: bool) {
         self.send(Cmd::Play {
@@ -203,6 +208,7 @@ impl Engine {
     pub fn preview(&mut self, preview: Arc<Preview>) {
         preview.playing.store(true, Relaxed);
         let _ = self.to_monitor.push(Cmd::Preview(preview));
+        self.audio.send(Control::Sound);
     }
     pub fn stop(&mut self, id: u32) {
         self.send(Cmd::Stop(id));
@@ -211,15 +217,15 @@ impl Engine {
         self.send(Cmd::StopAll);
     }
     pub fn set_mic(&self, node_name: Option<String>) {
-        let _ = self.control.send(Control::Mic(node_name));
+        self.audio.send(Control::Mic(node_name));
     }
     pub fn set_hear_self(&self, on: bool) {
         self.shared.hear_self.store(on, Relaxed);
-        let _ = self.control.send(Control::MicNeedChanged);
+        self.audio.send(Control::MicNeedChanged);
     }
     pub fn set_measuring(&self, on: bool) {
         self.shared.measuring.store(on, Relaxed);
-        let _ = self.control.send(Control::MicNeedChanged);
+        self.audio.send(Control::MicNeedChanged);
     }
 }
 
@@ -372,31 +378,118 @@ impl Mixer {
     }
 }
 
-/// Runs `fill` for each output frame PipeWire asked for.
-fn write_block(stream: &Stream, mut fill: impl FnMut(usize, &mut dyn FnMut([f32; 2]))) {
-    let Some(mut buffer) = stream.dequeue_buffer() else {
-        return;
-    };
-    let wanted = buffer.requested() as usize;
-    let Some(data) = buffer.datas_mut().first_mut() else {
-        return;
-    };
-    let mut frames = 0;
-    if let Some(bytes) = data.data() {
-        let room = bytes.len() / FRAME;
-        frames = if wanted == 0 { room } else { wanted.min(room) };
-        let mut slots = bytes.as_chunks_mut::<FRAME>().0.iter_mut().take(frames);
-        fill(frames, &mut |[l, r]| {
-            if let Some(slot) = slots.next() {
-                slot[..4].copy_from_slice(&l.to_le_bytes());
-                slot[4..].copy_from_slice(&r.to_le_bytes());
+/// The three audio paths, for the system side to run.
+pub struct Parts {
+    pub voice: VoiceIn,
+    pub mic: MicOut,
+    pub monitor: MonitorOut,
+}
+
+/// Your real microphone: equaliser, boost and effect, on the way to both outputs.
+pub struct VoiceIn {
+    shared: Arc<Shared>,
+    fx: VoiceFx,
+    tone: MicTone,
+    energy: f32,
+    to_mic: Producer<f32>,
+    to_self: Producer<f32>,
+}
+
+impl VoiceIn {
+    pub fn process(&mut self, samples: impl ExactSizeIterator<Item = f32>) {
+        let s = &self.shared;
+        let effect = Effect::from_index(s.effect.load(Relaxed));
+        let gain = if s.muted.load(Relaxed) {
+            0.0
+        } else {
+            s.voice_gain.get()
+        };
+        let hear_self = s.hear_self.load(Relaxed);
+        let eq = std::array::from_fn(|i| s.eq[i].get());
+        self.tone.begin_block(eq, s.boost.get(), samples.len());
+        let mut peak = 0.0f32;
+        for x in samples {
+            let (before_boost, x) = self.tone.process(x);
+            self.energy += (before_boost * before_boost - self.energy) * 0.0005; // about 40 ms
+            let y = self.fx.process(x, effect) * gain;
+            peak = peak.max(y.abs());
+            let _ = self.to_mic.push(y); // full ring: nobody is listening
+            if hear_self {
+                let _ = self.to_self.push(y);
             }
-        });
+        }
+        s.mic_level.set(self.energy.sqrt());
+        s.voice_peak.set(peak.max(s.voice_peak.get() * 0.85));
     }
-    let chunk = data.chunk_mut();
-    *chunk.offset_mut() = 0;
-    *chunk.stride_mut() = FRAME as _;
-    *chunk.size_mut() = (frames * FRAME) as _;
+}
+
+/// Something that makes stereo sound whenever a device asks for it.
+pub trait Output: Send {
+    fn fill(&mut self, frames: usize, out: &mut dyn FnMut([f32; 2]));
+    /// Nothing to be heard, now or waiting.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn idle(&self) -> bool;
+}
+
+/// What others hear: your voice and the sounds.
+pub struct MicOut {
+    shared: Arc<Shared>,
+    mixer: Mixer,
+    voice: Consumer<f32>,
+    duck: f32,
+    level: f32,
+}
+
+impl Output for MicOut {
+    fn fill(&mut self, frames: usize, out: &mut dyn FnMut([f32; 2])) {
+        self.mixer.begin_block();
+        let sounds = self.shared.others_gain.get();
+        let from = self.duck;
+        self.duck = dsp::duck_gain(self.level, self.shared.duck.get(), from, frames);
+        trim_backlog(&mut self.voice, frames);
+        let mut peak = 0.0f32;
+        for i in 0..frames {
+            let [l, r] = self.mixer.next_frame().map(|x| x * sounds);
+            peak = peak.max(l.abs()).max(r.abs());
+            // Glide between duck values, or each block edge would click.
+            let g = from + (self.duck - from) * i as f32 / frames as f32;
+            let v = self.voice.pop().unwrap_or(0.0) * g;
+            out([dsp::soft_clip(l + v), dsp::soft_clip(r + v)]);
+        }
+        self.level = peak.min(1.0);
+        self.mixer.end_block();
+    }
+    fn idle(&self) -> bool {
+        false // it carries your voice for as long as somebody listens
+    }
+}
+
+/// What you hear: the sounds, and yourself if you want.
+pub struct MonitorOut {
+    shared: Arc<Shared>,
+    mixer: Mixer,
+    voice: Consumer<f32>,
+}
+
+impl Output for MonitorOut {
+    fn fill(&mut self, frames: usize, out: &mut dyn FnMut([f32; 2])) {
+        self.mixer.begin_block();
+        let gain = self.shared.monitor_gain.get();
+        trim_backlog(&mut self.voice, frames);
+        for _ in 0..frames {
+            let [l, r] = self.mixer.next_frame().map(|x| x * gain);
+            let v = self.voice.pop().unwrap_or(0.0);
+            out([dsp::soft_clip(l + v), dsp::soft_clip(r + v)]);
+        }
+        self.mixer.end_block();
+    }
+    fn idle(&self) -> bool {
+        let m = &self.mixer;
+        m.voices.is_empty()
+            && m.preview.is_none()
+            && m.cmds.is_empty()
+            && !self.shared.hear_self.load(Relaxed)
+    }
 }
 
 /// Drops audio that piled up while this output was behind, keeping latency bounded.
@@ -407,305 +500,6 @@ fn trim_backlog(ring: &mut Consumer<f32>, block: usize) {
     {
         chunk.commit_all();
     }
-}
-
-fn format_pod(channels: u32) -> Vec<u8> {
-    let mut info = spa::param::audio::AudioInfoRaw::new();
-    info.set_format(spa::param::audio::AudioFormat::F32LE);
-    info.set_rate(RATE as u32);
-    info.set_channels(channels);
-    let mut position = [0; spa::param::audio::MAX_CHANNELS];
-    if channels == 1 {
-        position[0] = spa::sys::SPA_AUDIO_CHANNEL_MONO;
-    } else {
-        position[0] = spa::sys::SPA_AUDIO_CHANNEL_FL;
-        position[1] = spa::sys::SPA_AUDIO_CHANNEL_FR;
-    }
-    info.set_position(position);
-    spa::pod::serialize::PodSerializer::serialize(
-        std::io::Cursor::new(Vec::new()),
-        &spa::pod::Value::Object(spa::pod::Object {
-            type_: spa::utils::SpaTypes::ObjectParamFormat.as_raw(),
-            id: spa::param::ParamType::EnumFormat.as_raw(),
-            properties: info.into(),
-        }),
-    )
-    .expect("a fixed audio format always serialises")
-    .0
-    .into_inner()
-}
-
-fn pod(bytes: &[u8]) -> &Pod {
-    Pod::from_bytes(bytes).expect("valid format pod")
-}
-
-fn run(
-    shared: Arc<Shared>,
-    mic: Option<String>,
-    mic_cmds: Consumer<Cmd>,
-    monitor_cmds: Consumer<Cmd>,
-    control: pw::channel::Receiver<Control>,
-) -> Result<(), pw::Error> {
-    pw::init();
-    let mainloop = pw::main_loop::MainLoopRc::new(None)?;
-    let context = pw::context::ContextRc::new(&mainloop, None)?;
-    let core = context.connect_rc(None)?;
-
-    let (mut voice_tx, mut voice_rx) = RingBuffer::<f32>::new(RATE / 2);
-    let (mut self_tx, mut self_rx) = RingBuffer::<f32>::new(RATE / 2);
-    let flags = StreamFlags::MAP_BUFFERS | StreamFlags::RT_PROCESS;
-    let (mono, stereo) = (format_pod(1), format_pod(2));
-
-    // --- your real microphone ---------------------------------------------------------
-    let capture = StreamRc::new(
-        core.clone(),
-        "MaterialBoard input",
-        properties! {
-            *pw::keys::MEDIA_TYPE => "Audio",
-            *pw::keys::MEDIA_CATEGORY => "Capture",
-            *pw::keys::MEDIA_ROLE => "Communication",
-            *pw::keys::NODE_NAME => "materialboard_input",
-            *pw::keys::NODE_LATENCY => "480/48000",
-            // If the chosen mic is unplugged, wait for it. Falling back to the default
-            // could pick our own virtual mic and record ourselves in a loop.
-            "node.dont-fallback" => "true",
-            "node.linger" => "true",
-        },
-    )?;
-    let s = shared.clone();
-    let mut fx = VoiceFx::new();
-    let mut tone = MicTone::new();
-    let mut energy = 0.0f32;
-    let _capture_listener = capture
-        .add_local_listener_with_user_data(())
-        .process(move |stream, _| {
-            let Some(mut buffer) = stream.dequeue_buffer() else {
-                return;
-            };
-            let Some(data) = buffer.datas_mut().first_mut() else {
-                return;
-            };
-            let (offset, size) = (data.chunk().offset() as usize, data.chunk().size() as usize);
-            let Some(bytes) = data.data() else { return };
-            let Some(bytes) = bytes.get(offset..offset + size) else {
-                return;
-            };
-            let effect = Effect::from_index(s.effect.load(Relaxed));
-            let gain = if s.muted.load(Relaxed) {
-                0.0
-            } else {
-                s.voice_gain.get()
-            };
-            let hear_self = s.hear_self.load(Relaxed);
-            let eq = std::array::from_fn(|i| s.eq[i].get());
-            tone.begin_block(eq, s.boost.get(), size / 4);
-            let mut peak = 0.0f32;
-            for b in bytes.as_chunks::<4>().0 {
-                let x = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                let (before_boost, x) = tone.process(x);
-                energy += (before_boost * before_boost - energy) * 0.0005; // about 40 ms
-                let y = fx.process(x, effect) * gain;
-                peak = peak.max(y.abs());
-                let _ = voice_tx.push(y); // full ring: nobody is listening
-                if hear_self {
-                    let _ = self_tx.push(y);
-                }
-            }
-            s.mic_level.set(energy.sqrt());
-            s.voice_peak.set(peak.max(s.voice_peak.get() * 0.85));
-        })
-        .register()?;
-
-    // --- the virtual microphone -------------------------------------------------------
-    let source = StreamRc::new(
-        core.clone(),
-        NODE_LABEL,
-        properties! {
-            *pw::keys::MEDIA_TYPE => "Audio",
-            *pw::keys::MEDIA_CLASS => "Audio/Source",
-            *pw::keys::NODE_NAME => NODE_NAME,
-            *pw::keys::NODE_DESCRIPTION => NODE_LABEL,
-            *pw::keys::NODE_LATENCY => "480/48000",
-            *pw::keys::NODE_VIRTUAL => "true",
-            // Never let the system pick this as the default mic on its own.
-            "priority.session" => "1",
-            "priority.driver" => "1",
-        },
-    )?;
-    let s = shared.clone();
-    let mut mixer = Mixer::new(mic_cmds);
-    let (mut duck, mut level) = (1.0f32, 0.0f32);
-    let _source_listener = source
-        .add_local_listener_with_user_data(())
-        .process(move |stream, _| {
-            mixer.begin_block();
-            let sounds = s.others_gain.get();
-            let mut peak = 0.0f32;
-            write_block(stream, |frames, out| {
-                let from = duck;
-                duck = dsp::duck_gain(level, s.duck.get(), from, frames);
-                trim_backlog(&mut voice_rx, frames);
-                for i in 0..frames {
-                    let [l, r] = mixer.next_frame().map(|x| x * sounds);
-                    peak = peak.max(l.abs()).max(r.abs());
-                    // Glide between duck values, or each block edge would click.
-                    let g = from + (duck - from) * i as f32 / frames as f32;
-                    let v = voice_rx.pop().unwrap_or(0.0) * g;
-                    out([dsp::soft_clip(l + v), dsp::soft_clip(r + v)]);
-                }
-            });
-            level = peak.min(1.0);
-            mixer.end_block();
-        })
-        .register()?;
-
-    // --- your headphones --------------------------------------------------------------
-    let monitor = StreamBox::new(
-        &core,
-        "MaterialBoard",
-        properties! {
-            *pw::keys::MEDIA_TYPE => "Audio",
-            *pw::keys::MEDIA_CATEGORY => "Playback",
-            *pw::keys::MEDIA_ROLE => "Game",
-            *pw::keys::NODE_NAME => "materialboard_monitor",
-            *pw::keys::NODE_DESCRIPTION => "MaterialBoard",
-            *pw::keys::NODE_LATENCY => "480/48000",
-        },
-    )?;
-    let s = shared.clone();
-    let mut mixer = Mixer::new(monitor_cmds);
-    let _monitor_listener = monitor
-        .add_local_listener_with_user_data(())
-        .process(move |stream, _| {
-            mixer.begin_block();
-            let gain = s.monitor_gain.get();
-            write_block(stream, |frames, out| {
-                trim_backlog(&mut self_rx, frames);
-                for _ in 0..frames {
-                    let [l, r] = mixer.next_frame().map(|x| x * gain);
-                    let v = self_rx.pop().unwrap_or(0.0);
-                    out([dsp::soft_clip(l + v), dsp::soft_clip(r + v)]);
-                }
-            });
-            mixer.end_block();
-        })
-        .register()?;
-
-    let connect_mic = {
-        let capture = capture.clone();
-        move |target: Option<String>, active: bool| -> Result<(), pw::Error> {
-            let _ = capture.disconnect();
-            let Some(target) = target else { return Ok(()) };
-            let props = properties! { *pw::keys::TARGET_OBJECT => target };
-            // SAFETY: both pointers are valid for the call, and PipeWire copies the values.
-            unsafe {
-                pw::sys::pw_stream_update_properties(
-                    capture.as_raw_ptr(),
-                    props.dict().as_raw_ptr(),
-                );
-            }
-            let start = if active {
-                StreamFlags::empty()
-            } else {
-                StreamFlags::INACTIVE
-            };
-            capture.connect(
-                spa::utils::Direction::Input,
-                None,
-                flags | StreamFlags::AUTOCONNECT | start,
-                &mut [pod(&mono)],
-            )
-        }
-    };
-
-    connect_mic(mic, false)?;
-    source.connect(
-        spa::utils::Direction::Output,
-        None,
-        flags | StreamFlags::INACTIVE,
-        &mut [pod(&stereo)],
-    )?;
-    monitor.connect(
-        spa::utils::Direction::Output,
-        None,
-        flags | StreamFlags::AUTOCONNECT,
-        &mut [pod(&stereo)],
-    )?;
-
-    let s = shared.clone();
-    let _control = control.attach(mainloop.loop_(), {
-        let capture = capture.clone();
-        move |msg| match msg {
-            Control::Mic(target) => {
-                if let Err(e) = connect_mic(target, s.needs_mic()) {
-                    eprintln!("could not switch microphone: {e}");
-                }
-            }
-            Control::MicNeedChanged => {
-                let _ = capture.set_active(s.needs_mic());
-            }
-        }
-    });
-
-    // Open the real mic only while an app is connected to the virtual one. The stream's own
-    // state cannot tell us: PipeWire keeps it running after the last listener has left.
-    let registry = core.get_registry_rc()?;
-    let links = Rc::new(RefCell::new(HashMap::<u32, u32>::new())); // link id -> source node
-    let update = Rc::new({
-        let (links, s) = (links.clone(), shared.clone());
-        move || {
-            let live = links
-                .borrow()
-                .values()
-                .any(|node| *node == source.node_id());
-            if s.in_use.swap(live, Relaxed) == live {
-                return;
-            }
-            let _ = source.set_active(live);
-            let _ = capture.set_active(s.needs_mic());
-            if !live {
-                s.voice_peak.set(0.0);
-            }
-        }
-    });
-    let _registry_listener = registry
-        .add_listener_local()
-        .global({
-            let (links, update) = (links.clone(), update.clone());
-            move |object| {
-                let from = object
-                    .props
-                    .and_then(|p| p.get(*pw::keys::LINK_OUTPUT_NODE));
-                if let Some(node) = from.and_then(|n| n.parse().ok()) {
-                    links.borrow_mut().insert(object.id, node);
-                    update();
-                }
-            }
-        })
-        .global_remove(move |id| {
-            if links.borrow_mut().remove(&id).is_some() {
-                update();
-            }
-        })
-        .register();
-
-    // If PipeWire itself goes away, leave the loop so the app can say so.
-    let _core_listener = core
-        .add_listener_local()
-        .error({
-            let mainloop = mainloop.clone();
-            move |id, _, res, message| {
-                if id == pw::core::PW_ID_CORE && res == -libc::EPIPE {
-                    eprintln!("lost PipeWire: {message}");
-                    mainloop.quit();
-                }
-            }
-        })
-        .register();
-
-    shared.failed.store(false, Relaxed);
-    mainloop.run();
-    Ok(())
 }
 
 #[cfg(test)]

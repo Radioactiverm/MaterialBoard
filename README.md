@@ -4,7 +4,7 @@
 
 # MaterialBoard, built in Rust
 
-A fast soundboard and voice changer for Linux, with its own virtual microphone.
+A fast soundboard and voice changer for Linux and, as a test version, Windows.
 
 [![Built in Rust](https://img.shields.io/badge/built_in-Rust-b7410e?logo=rust)](https://www.rust-lang.org)
 [![Release](https://img.shields.io/github/v/release/Radioactiverm/MaterialBoard?color=6750a4)](https://github.com/Radioactiverm/MaterialBoard/releases/latest)
@@ -14,11 +14,11 @@ A fast soundboard and voice changer for Linux, with its own virtual microphone.
 
 </div>
 
-MaterialBoard adds a microphone called **MaterialBoard Mic** to your computer. It carries your voice and your sounds, so it works in Discord, games, OBS, browsers and anything else that can pick a microphone.
+On Linux, MaterialBoard adds a microphone called **MaterialBoard Mic** to your computer. On Windows it uses the free VB-CABLE driver for that. The microphone carries your voice and your sounds, so it works in Discord, games, OBS, browsers and anything else that can pick a microphone.
 
 ## Built in Rust
 
-The whole app is [Rust](https://www.rust-lang.org), from the window to the audio engine. There is no browser inside and no Electron: one program of about 35 MB that starts right away and keeps your voice flowing while everything else is busy. The audio thread never waits for memory, locks or files.
+The whole app is [Rust](https://www.rust-lang.org), from the window to the audio engine. There is no browser inside and no Electron: one program of 25 to 35 MB that starts right away and keeps your voice flowing while everything else is busy. The audio thread never waits for memory, locks or files.
 
 ## What it does
 
@@ -39,7 +39,9 @@ The whole app is [Rust](https://www.rust-lang.org), from the window to the audio
 
 ## Install
 
-You need a Linux desktop with **PipeWire** (the default on current versions of most distributions), plus `ffmpeg` and `pactl`. If either is missing, the app shows the command that installs it.
+### Linux
+
+You need a desktop with **PipeWire** (the default on current versions of most distributions), plus `ffmpeg` and `pactl`. If either is missing, the app shows the command that installs it.
 
 Download the file for your distribution from the [latest release](https://github.com/Radioactiverm/MaterialBoard/releases/latest), then run the command in the folder you saved it to. All of them are for 64-bit Intel and AMD processors.
 
@@ -55,7 +57,21 @@ The packages are not signed. If `dnf` refuses for that reason, add `--no-gpgchec
 
 On Arch you can also build the newest code with `makepkg -si` in `packaging/arch`. Alpine and other musl systems, ARM computers and NixOS need to [build it](#build-it-yourself).
 
+### Windows
+
+> [!WARNING]
+> The Windows version is new. It was built and tested on Linux with Wine, and nobody has confirmed it on a real Windows computer yet. There is no download: [build it](#build-it-yourself), and please [report](https://github.com/Radioactiverm/MaterialBoard/issues) what works and what doesn't.
+
+It is made for 64-bit Windows 10 and 11, and is a single `materialboard.exe` that needs no installer. Windows doesn't let an ordinary program create a microphone, so you need two more things. The app checks for both on the first start:
+
+1. **[VB-CABLE](https://vb-audio.com/Cable/)**, a free virtual audio driver. Unpack it, run `VBCABLE_Setup_x64.exe` as administrator and restart the computer.
+2. **FFmpeg**, which reads your sound files. Run `winget install Gyan.FFmpeg` in Terminal.
+
+Then pick **CABLE Output** as the microphone in your apps. The program is not signed, so Windows may warn you the first time you open it.
+
 ### Build it yourself
+
+#### On Linux
 
 Install [Rust](https://rustup.rs) 1.95 or newer and the build packages:
 
@@ -75,11 +91,17 @@ cd MaterialBoard
 
 This installs into `~/.local` for your user only. `./install.sh --uninstall` removes it and leaves your sounds and settings.
 
+#### On Windows
+
+Install [Rust](https://rustup.rs) with the Visual Studio C++ build tools it offers, then run `cargo build --release` in the folder with the code. The program is `target\release\materialboard.exe`.
+
+To build it on Linux instead, see [CONTRIBUTING.md](CONTRIBUTING.md#the-windows-version).
+
 ## Using it
 
-The first start shows you around: it checks your system, finds your microphone and sets the boost. After that, pick **MaterialBoard Mic** as the input device in your app.
+The first start shows you around: it checks your system, finds your microphone and sets the boost. After that, pick **MaterialBoard Mic** (on Windows: **CABLE Output**) as the input device in your app.
 
-Closing the window keeps the mic available. Quit from the tray icon, or change this in the settings.
+Closing the window keeps the mic available. Quit from the icon in the tray, or change this in the settings.
 
 | Keys | |
 | --- | --- |
@@ -100,17 +122,19 @@ materialboard mute
 
 ### Global hotkeys
 
-MaterialBoard asks your desktop for hotkeys through the [GlobalShortcuts portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html), which KDE Plasma, GNOME 48 and newer, and Hyprland support. Elsewhere, bind `materialboard play NAME` to a key in your desktop's own settings.
+On Windows, press **Set hotkeys** and choose the keys in the app.
+
+On Linux, MaterialBoard asks your desktop for hotkeys through the [GlobalShortcuts portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html), which KDE Plasma, GNOME 48 and newer, and Hyprland support. Elsewhere, bind `materialboard play NAME` to a key in your desktop's own settings.
 
 ## Questions
 
-**Others can't hear me.** Check that the app you talk in uses MaterialBoard Mic, that the bar in MaterialBoard moves when you speak, and that the round mic button isn't muted.
+**Others can't hear me.** Check that the app you talk in uses MaterialBoard Mic (on Windows: CABLE Output), that the bar in MaterialBoard moves when you speak, and that the round mic button isn't muted. On Windows, also try **Keep the mic always on** in the settings.
 
 **Others hear an echo of my sounds.** They reach your real microphone through your speakers. Use headphones, or lower "Sounds, in my headphones".
 
 **The sounds are cut off or crackle in Discord.** Turn off its noise suppression and echo cancellation; they remove everything that isn't a voice.
 
-**Where are my files?** Sounds are in `~/.local/share/materialboard/sounds`, settings in `~/.config/materialboard`.
+**Where are my files?** Sounds are in `~/.local/share/materialboard/sounds`, settings in `~/.config/materialboard`. On Windows both are in `%APPDATA%\materialboard`.
 
 **Does it send anything anywhere?** Only when you use **Find online**: your search goes to Freesound, and links you paste are fetched from MyInstants. There are no statistics and no accounts.
 

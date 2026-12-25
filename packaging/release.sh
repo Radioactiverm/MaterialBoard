@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds every download of a release into dist/. Run it on Arch Linux, with
+# Builds every Linux download of a release into dist/. Run it on Arch Linux, with
 # cargo-generate-rpm installed (cargo install cargo-generate-rpm).
 #
 # All packages hold the same program, which runs on any x86-64 processor and needs

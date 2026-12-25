@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Windows version, for testing: built and tested on Linux with Wine, not yet confirmed on a real Windows computer. It plays into the VB-CABLE driver, and has its own hotkey screen and an icon near the clock
+
 ## 1.0.0 (2026-12-25)
 
 First public version, built in Rust.

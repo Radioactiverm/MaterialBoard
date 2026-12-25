@@ -1,19 +1,25 @@
+// On Windows: no console window beside the real one.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod dsp;
 mod editor;
 mod engine;
-mod hotkeys;
+mod keys;
 mod online;
 mod prefs;
 mod store;
 mod system;
 mod theme;
-mod tray;
 mod web;
+
+/// Everything that is different on Linux and Windows.
+#[cfg_attr(target_os = "linux", path = "linux/mod.rs")]
+#[cfg_attr(windows, path = "windows/mod.rs")]
+mod os;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -22,13 +28,10 @@ use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
 use anyhow::{Context, Result, bail};
-use ksni::TrayMethods;
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
-use tokio::sync::mpsc::UnboundedSender;
 
 use editor::Editor;
 use engine::{Clip, Engine, Preview, Shared};
-use hotkeys::HotkeyCmd;
 use online::Online;
 use store::{Again, Config, Edit, Sound, Source};
 
@@ -142,15 +145,13 @@ struct App {
     clips: HashMap<u32, Result<Decoded>>,
     playing: HashMap<u32, Instant>,
     triggers: HashMap<String, String>,
-    /// Sounds the desktop currently has hotkeys registered for.
-    bound: Option<Vec<u32>>,
     mics: Vec<(String, String)>,
     model: Rc<VecModel<SoundItem>>,
     /// Removed clips, freed here once the audio thread has let go of them.
     retired: Vec<Arc<dyn std::any::Any + Send + Sync>>,
     editor: Option<Editor>,
     online: Online,
-    hotkeys: UnboundedSender<HotkeyCmd>,
+    hotkeys: os::hotkeys::Hotkeys,
     runtime: tokio::runtime::Handle,
     theme_stamp: [Option<std::time::SystemTime>; 2],
     notice_until: Option<Instant>,
@@ -185,6 +186,7 @@ impl App {
                 if let Err(e) = self.ui.show() {
                     eprintln!("cannot open the window: {e}");
                 }
+                os::raise(&self.ui);
             }
             Msg::Quit => {
                 self.save();
@@ -258,7 +260,7 @@ impl App {
                 self.rebuild();
             }
             Msg::HotkeysFailed(why) => {
-                self.bound = None;
+                self.hotkeys.failed();
                 self.notify(format!("Hotkeys were not set: {why}"));
             }
             Msg::Notice(text) => self.notify(text),
@@ -360,6 +362,7 @@ impl App {
         }
         self.save();
         self.rebuild();
+        self.sound_removed();
     }
 
     fn save(&mut self) {
@@ -400,7 +403,7 @@ impl App {
                     Some(Ok(d)) => d.wave.clone(),
                     _ => vec![],
                 };
-                let hotkey = self.triggers.get(&format!("sound-{}", s.id)).cloned();
+                let hotkey = self.triggers.get(&keys::for_sound(s.id)).cloned();
                 SoundItem {
                     id: s.id as i32,
                     name: s.name.as_str().into(),
@@ -442,7 +445,7 @@ impl App {
     }
 
     fn refresh_mics(&mut self) {
-        self.mics = system::microphones();
+        self.mics = os::microphones();
         let current = self
             .config
             .mic
@@ -456,31 +459,8 @@ impl App {
             .iter()
             .position(|m| Some(&m.0) == current.as_ref());
         self.ui.set_mic_index(index.map_or(-1, |i| i as i32));
-        let ours = system::system_microphone().as_deref() == Some(engine::NODE_NAME);
+        let ours = os::ours(os::system_microphone().as_deref());
         self.ui.set_default_mic(ours);
-    }
-
-    /// Makes the virtual mic the system default, or gives that back to the real one.
-    fn toggle_default_mic(&mut self) {
-        let real = usize::try_from(self.ui.get_mic_index())
-            .ok()
-            .and_then(|i| self.mics.get(i))
-            .map(|m| m.0.clone());
-        let Some(real) = real else {
-            return self.notify("Choose your microphone first.".into());
-        };
-        let target = if self.ui.get_default_mic() {
-            real.as_str()
-        } else {
-            engine::NODE_NAME
-        };
-        if let Err(e) = system::set_system_microphone(target) {
-            self.notify(format!("The default mic was not changed: {e}"));
-        }
-        // From here on "the system default" no longer says which mic is the real one.
-        self.config.mic = Some(real);
-        self.save();
-        self.refresh_mics();
     }
 
     fn show_eq(&self) {
@@ -535,26 +515,6 @@ impl App {
         }
     }
 
-    fn bind_hotkeys(&mut self) {
-        let sounds: Vec<_> = self
-            .config
-            .sounds
-            .iter()
-            .map(|s| (s.id, s.name.clone()))
-            .collect();
-        self.bound = Some(sounds.iter().map(|s| s.0).collect());
-        let _ = self.hotkeys.send(HotkeyCmd::Bind(sounds));
-    }
-
-    fn hotkeys_clicked(&mut self) {
-        let ids: Vec<u32> = self.config.sounds.iter().map(|s| s.id).collect();
-        if self.bound.as_ref() == Some(&ids) {
-            let _ = self.hotkeys.send(HotkeyCmd::Configure);
-        } else {
-            self.bind_hotkeys();
-        }
-    }
-
     /// Runs about 25 times a second; does next to nothing while the window is closed.
     fn tick(&mut self) {
         if self.dirty {
@@ -567,6 +527,7 @@ impl App {
         }
         self.measure();
         self.listen();
+        self.hotkeys_tick();
         let s = &self.engine.shared;
         self.ui.set_in_use(s.in_use.load(Relaxed));
         self.ui.set_failed(s.failed.load(Relaxed));
@@ -586,7 +547,7 @@ impl App {
 
     /// Every few seconds: notices what changed around the app.
     fn look_around(&mut self) {
-        let stamp = theme::stamp();
+        let stamp = os::stamp();
         if stamp != self.theme_stamp {
             self.theme_stamp = stamp;
             self.apply_theme();
@@ -599,48 +560,6 @@ impl App {
         }
         self.check_system();
     }
-}
-
-async fn pick_files() -> Result<Vec<PathBuf>> {
-    use ashpd::desktop::file_chooser::{FileFilter, SelectedFiles};
-    let picked = SelectedFiles::open_file()
-        .title("Add sounds from audio or video")
-        .accept_label("Add")
-        .multiple(true)
-        .filter(
-            FileFilter::new("Audio and video")
-                .mimetype("audio/*")
-                .mimetype("video/*"),
-        )
-        .send()
-        .await?
-        .response();
-    match picked {
-        Ok(files) => Ok(files
-            .uris()
-            .iter()
-            .filter_map(|u| file_path(u.as_str()))
-            .collect()),
-        Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => Ok(vec![]),
-        Err(e) => Err(e.into()),
-    }
-}
-
-fn file_path(uri: &str) -> Option<PathBuf> {
-    use std::os::unix::ffi::OsStringExt;
-    let raw = uri.strip_prefix("file://")?.as_bytes();
-    let mut out = Vec::with_capacity(raw.len());
-    let mut i = 0;
-    while i < raw.len() {
-        let hex = (raw[i] == b'%')
-            .then(|| raw.get(i + 1..i + 3))
-            .flatten()
-            .and_then(|h| std::str::from_utf8(h).ok())
-            .and_then(|h| u8::from_str_radix(h, 16).ok());
-        out.push(hex.unwrap_or(raw[i]));
-        i += if hex.is_some() { 3 } else { 1 };
-    }
-    Some(std::ffi::OsString::from_vec(out).into())
 }
 
 fn connect_callbacks(ui: &AppWindow) {
@@ -657,15 +576,10 @@ fn connect_callbacks(ui: &AppWindow) {
     ui.on_add(|| {
         with_app(|a| {
             a.runtime.spawn(async {
-                match pick_files().await {
+                match os::pick_files().await {
                     Ok(files) if files.is_empty() => {}
                     Ok(files) => post(Msg::Import(files)),
-                    Err(e) => post(Msg::Notice(match e {
-                        e if system::no_portal(&e) => "Your desktop has no file picker for apps. \
-                            Install xdg-desktop-portal, or run: materialboard add FILE"
-                            .into(),
-                        e => format!("The file picker did not open: {e}"),
-                    })),
+                    Err(e) => post(Msg::Notice(e.to_string())),
                 }
             });
         });
@@ -755,11 +669,6 @@ fn connect_callbacks(ui: &AppWindow) {
     });
 }
 
-fn socket_path() -> PathBuf {
-    let dir = env::var_os("XDG_RUNTIME_DIR").map_or_else(env::temp_dir, PathBuf::from);
-    dir.join("materialboard.sock")
-}
-
 fn parse_command(line: &str) -> Option<Msg> {
     let (verb, rest) = line.split_once(' ').unwrap_or((line, ""));
     match (verb, rest) {
@@ -774,11 +683,11 @@ fn parse_command(line: &str) -> Option<Msg> {
 }
 
 /// Listens for `materialboard play airhorn` and friends from later launches.
-fn serve(listener: UnixListener) {
+fn serve(callers: impl Iterator<Item = impl Read> + Send + 'static) {
     thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
+        for caller in callers {
             let mut files = vec![];
-            for line in BufReader::new(stream).lines().map_while(Result::ok) {
+            for line in BufReader::new(caller).lines().map_while(Result::ok) {
                 match parse_command(&line) {
                     // Files added together stay together, so they keep their order.
                     Some(Msg::Import(paths)) => files.extend(paths),
@@ -810,6 +719,7 @@ usage: materialboard [COMMAND]
   --version     print the version";
 
 fn main() -> Result<()> {
+    os::init();
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("--help" | "-h" | "help") => {
@@ -834,7 +744,8 @@ fn main() -> Result<()> {
         Some("add") => args[1..]
             .iter()
             .map(|f| {
-                fs::canonicalize(f)
+                fs::metadata(f)
+                    .and_then(|_| std::path::absolute(f))
                     .map(|p| format!("add {}", p.display()))
                     .context(f.clone())
             })
@@ -846,8 +757,7 @@ fn main() -> Result<()> {
     }
 
     // One instance only: a second launch talks to the first.
-    let socket = socket_path();
-    if let Ok(mut running) = UnixStream::connect(&socket) {
+    if let Some(mut running) = os::ipc::connect() {
         if !hidden {
             writeln!(running, "{}", request.join("\n"))?;
         }
@@ -856,8 +766,7 @@ fn main() -> Result<()> {
     if !args.is_empty() && !hidden {
         bail!("MaterialBoard is not running. Start it first.");
     }
-    let _ = fs::remove_file(&socket);
-    let listener = UnixListener::bind(&socket).context("cannot create the control socket")?;
+    let callers = os::ipc::listen()?;
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -870,7 +779,7 @@ fn main() -> Result<()> {
     let mic = config
         .mic
         .clone()
-        .or_else(|| system::default_microphone(&system::microphones()));
+        .or_else(|| system::default_microphone(&os::microphones()));
     if !hidden && config.mic.is_none() {
         // Opened by hand, so the desktop has settled. At login a mic may not be listed yet.
         config.mic = mic.clone();
@@ -885,6 +794,7 @@ fn main() -> Result<()> {
     shared.others_gain.set(config.others_gain);
     shared.monitor_gain.set(config.monitor_gain);
     shared.duck.set(config.duck);
+    shared.always_on.store(config.always_on, Relaxed);
     shared.effect.store(config.effect, Relaxed);
     let engine = Engine::start(Arc::new(shared), mic);
 
@@ -907,26 +817,7 @@ fn main() -> Result<()> {
     ui.set_welcoming(!config.welcomed);
     connect_callbacks(&ui);
 
-    let (hotkeys, hotkey_rx) = tokio::sync::mpsc::unbounded_channel();
-    runtime.spawn(async {
-        // First of all, or the desktop cannot tell which app is asking.
-        if let Ok(id) = system::APP_ID.parse()
-            && let Err(e) = ashpd::register_host_app(id).await
-        {
-            eprintln!("could not register with the desktop portal: {e}");
-        }
-        tokio::join!(theme::watch(), hotkeys::run(hotkey_rx));
-    });
-    let _tray = match runtime.block_on(
-        // At login we can be up before the panel is; the icon then appears once it is ready.
-        tray::Tray.assume_sni_available(true).spawn(),
-    ) {
-        Ok(handle) => Some(handle),
-        Err(e) => {
-            eprintln!("no tray icon: {e}");
-            None
-        }
-    };
+    let (hotkeys, _desktop) = os::start(&runtime);
 
     let to_load: Vec<_> = config
         .sounds
@@ -940,7 +831,6 @@ fn main() -> Result<()> {
         clips: HashMap::new(),
         playing: HashMap::new(),
         triggers: HashMap::new(),
-        bound: None,
         mics: vec![],
         model,
         retired: vec![],
@@ -948,7 +838,7 @@ fn main() -> Result<()> {
         online: Online::default(),
         hotkeys,
         runtime: runtime.handle().clone(),
-        theme_stamp: theme::stamp(),
+        theme_stamp: os::stamp(),
         notice_until: None,
         desktop: theme::Desktop::default(),
         problems: vec![],
@@ -965,7 +855,7 @@ fn main() -> Result<()> {
         app.bind_hotkeys();
     }
     APP.set(Some(app));
-    serve(listener);
+    serve(callers);
     thread::spawn(move || {
         for (id, path, edit) in to_load {
             let clip = decode(&path, &edit);
@@ -986,23 +876,13 @@ fn main() -> Result<()> {
         ui.show()?;
     }
     slint::run_event_loop_until_quit()?;
-    let _ = fs::remove_file(socket);
+    os::ipc::hang_up();
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn uris_decode_to_paths() {
-        assert_eq!(
-            file_path("file:///a/b%20c%C5%99.mp3"),
-            Some("/a/b cř.mp3".into())
-        );
-        assert_eq!(file_path("file:///100%"), Some("/100%".into()));
-        assert_eq!(file_path("https://x"), None);
-    }
 
     #[test]
     fn commands_parse() {

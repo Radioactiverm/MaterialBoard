@@ -1,9 +1,7 @@
 //! Talking to Freesound (search, through its API) and MyInstants (single links you paste).
 
 use std::io::{Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::Duration;
 use std::{fs, io, thread};
 
@@ -70,18 +68,6 @@ pub fn download(url: &str, to: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn open_in_browser(url: &str) -> Result<()> {
-    let mut child = Command::new("xdg-open")
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("the browser did not open")?;
-    thread::spawn(move || child.wait());
-    Ok(())
-}
-
 // ---- Freesound ----
 
 fn key_file() -> PathBuf {
@@ -110,11 +96,11 @@ pub fn save_key(key: &str) -> Result<()> {
     {
         return Err(e.into());
     }
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)] // on Windows your profile folder is already closed to others
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
     file.write_all(key.as_bytes())?;
     Ok(())
 }

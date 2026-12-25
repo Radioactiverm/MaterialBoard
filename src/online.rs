@@ -11,7 +11,7 @@ use slint::{Model, ModelRc, VecModel};
 use crate::engine::Preview;
 use crate::store::{self, Source};
 use crate::web::{self, Found, Page, SearchError};
-use crate::{App, AppWindow, Msg, OnlineItem, dsp, import, post, with_app};
+use crate::{App, AppWindow, Msg, OnlineItem, dsp, import, os, post, with_app};
 
 #[derive(Default)]
 pub struct Online {
@@ -341,7 +341,7 @@ pub fn connect(ui: &AppWindow) {
         .unwrap_or(false)
     });
     let browse = |url: &str| {
-        if let Err(e) = web::open_in_browser(url) {
+        if let Err(e) = os::open(url) {
             with_app(|a| a.notify(e.to_string()));
         }
     };
