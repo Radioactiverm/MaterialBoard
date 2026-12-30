@@ -546,7 +546,13 @@ mod tests {
                 ])
                 .arg(&audio))
             .unwrap();
-            assert_eq!(String::from_utf8_lossy(&kinds).trim(), "audio\naudio");
+            // ffprobe ends its lines with \r\n on Windows.
+            let kinds = String::from_utf8_lossy(&kinds);
+            assert_eq!(
+                kinds.lines().collect::<Vec<_>>(),
+                ["audio", "audio"],
+                "{codec}"
+            );
 
             let t = decode_tracks(&audio, &edit).unwrap();
             assert!(loud(&t[0], 0.1, 0.9) > 0.05, "{codec}");
